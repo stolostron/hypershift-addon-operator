@@ -3458,7 +3458,6 @@ func Test_buildHTTPClient_WhenServiceCAPEMSet_ItShouldVerifyClusterProxyStyleSer
 	}
 	p.serviceCAPEM = serviceCAPEM
 	t.Setenv("CLUSTER_PROXY_INSECURE", "")
-	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "")
 	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
 	require.NoError(t, err, "buildHTTPClient with hub CA and service CA PEM")
 
@@ -3493,7 +3492,6 @@ func Test_buildHTTPClient_WhenServiceCAPEMMissing_ItShouldFailTLSVerify(t *testi
 	}
 	p.serviceCAPEM = nil
 	t.Setenv("CLUSTER_PROXY_INSECURE", "")
-	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "")
 
 	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
 	require.NoError(t, err, "buildHTTPClient without service CA should still construct client")
@@ -3533,7 +3531,6 @@ func Test_buildHTTPClient_WhenConfigMapGone_ItShouldReuseLastServiceCAPEM(t *tes
 		TLSClientConfig: rest.TLSClientConfig{CAData: hubCAPEM},
 	}
 	t.Setenv("CLUSTER_PROXY_INSECURE", "")
-	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "")
 
 	_, err := p.buildHTTPClient(context.Background(), 5*time.Second)
 	require.NoError(t, err, "first buildHTTPClient should load and cache service CA from ConfigMap")
@@ -3577,7 +3574,6 @@ func Test_buildHTTPClient_WhenClusterProxyInsecure_ItShouldSkipHostnameOnly(t *t
 	}
 	p.serviceCAPEM = serviceCAPEM
 	t.Setenv("CLUSTER_PROXY_INSECURE", "true")
-	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "")
 	t.Setenv("CLUSTER_PROXY_URL", "https://localhost:9092")
 	p.clusterProxyURL = "https://localhost:9092"
 
@@ -3600,8 +3596,15 @@ func Test_buildHTTPClient_WhenClusterProxyInsecure_ItShouldSkipHostnameOnly(t *t
 		"port-forward style call should succeed when chain is trusted")
 }
 
-func Test_buildHTTPClient_WhenTrustSelfSigned_ItShouldReachSelfSignedUserServer(t *testing.T) {
-	_, tlsCert := testCAAndServerCert(t, "cluster-proxy-addon-user.open-cluster-management-addon.svc")
+func Test_buildHTTPClient_WhenKindE2EServiceCASeeded_ItShouldVerifySelfSignedUserServer(t *testing.T) {
+	serviceCAPEM, tlsCert := testCAAndServerCert(t, "cluster-proxy-addon-user.open-cluster-management-addon.svc")
+	nsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      openShiftNamespaceServiceCAConfig,
+			Namespace: defaultMCENamespace,
+		},
+		Data: map[string]string{openShiftServiceCADataKey: string(serviceCAPEM)},
+	}
 
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -3616,27 +3619,27 @@ func Test_buildHTTPClient_WhenTrustSelfSigned_ItShouldReachSelfSignedUserServer(
 	hubSrv.StartTLS()
 	t.Cleanup(hubSrv.Close)
 
-	p := newTestProxy(t)
+	p := newTestProxy(t, nsCM)
 	p.hubConfig = &rest.Config{
 		Host:            hubSrv.URL,
 		TLSClientConfig: rest.TLSClientConfig{CAData: hubCAPEM},
 	}
 	p.clusterProxyURL = "https://cluster-proxy-addon-user.open-cluster-management-addon.svc:9092"
 	t.Setenv("CLUSTER_PROXY_INSECURE", "")
-	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "true")
 
 	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
+	assert.Equal(t, "cluster-proxy-addon-user.open-cluster-management-addon.svc",
+		client.Transport.(*http.Transport).TLSClientConfig.ServerName,
+		"in-cluster cluster-proxy URL should set TLS ServerName to the service host")
 	require.NoError(t, err, "buildHTTPClient for kind e2e cluster-proxy path")
 	transport := client.Transport.(*http.Transport)
-	assert.True(t, transport.TLSClientConfig.InsecureSkipVerify,
-		"kind e2e self-signed user-server requires skip-verify; gated on CLUSTER_PROXY_TRUST_SELF_SIGNED")
-	assert.Equal(t, "cluster-proxy-addon-user.open-cluster-management-addon.svc",
-		transport.TLSClientConfig.ServerName, "ServerName should match in-cluster cluster-proxy URL")
+	assert.False(t, transport.TLSClientConfig.InsecureSkipVerify,
+		"kind e2e must trust user-server via seeded service CA, not skip verify")
 
 	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
 	require.NoError(t, err, "build GET for self-signed cluster-proxy user-server")
 	resp, err := client.Transport.RoundTrip(req)
-	require.NoError(t, err, "TRUST_SELF_SIGNED should complete TLS to self-signed user-server")
+	require.NoError(t, err, "seeded service CA should verify self-signed cluster-proxy user-server")
 	require.NoError(t, resp.Body.Close(), "close response body")
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "cluster-proxy user-server handshake should succeed on kind")
 }

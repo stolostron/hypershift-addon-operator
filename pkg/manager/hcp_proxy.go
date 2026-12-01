@@ -1422,41 +1422,31 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
-// applyClusterProxyTLSOverrides applies kind/e2e and local-dev TLS adjustments.
-//
-// CLUSTER_PROXY_TRUST_SELF_SIGNED (kind e2e only): OCM cluster-proxy user-server uses a
-// self-signed serving cert (no OpenShift service-ca). Not used in production hub images.
+// applyClusterProxyTLSOverrides applies local-dev TLS adjustments.
 //
 // CLUSTER_PROXY_INSECURE (local port-forward): dial target is loopback while the serving
 // cert lists in-cluster DNS SANs; set ServerName so chain verification still runs.
+// Kind e2e seeds the user-server serving cert into openshift-service-ca.crt (install_cluster_proxy.sh).
 func applyClusterProxyTLSOverrides(tlsCfg *tls.Config, operatorNamespace, clusterProxyURL string) {
 	dialHost := clusterProxyDialHost(clusterProxyURL)
 
-	if os.Getenv("CLUSTER_PROXY_TRUST_SELF_SIGNED") == "true" {
-		if sn := os.Getenv("CLUSTER_PROXY_TLS_SERVER_NAME"); sn != "" {
-			tlsCfg.ServerName = sn
-		} else if dialHost != "" {
-			tlsCfg.ServerName = dialHost
-		}
-		tlsCfg.InsecureSkipVerify = true // NOSONAR go:S4830 — gated on CLUSTER_PROXY_TRUST_SELF_SIGNED for kind e2e
-		return
-	}
-
-	if os.Getenv("CLUSTER_PROXY_INSECURE") != "true" {
-		return
-	}
 	if sn := os.Getenv("CLUSTER_PROXY_TLS_SERVER_NAME"); sn != "" {
 		tlsCfg.ServerName = sn
 		return
 	}
-	if !isLoopbackHost(dialHost) {
+
+	if os.Getenv("CLUSTER_PROXY_INSECURE") == "true" && isLoopbackHost(dialHost) {
+		ns := operatorNamespace
+		if ns == "" {
+			ns = defaultMCENamespace
+		}
+		tlsCfg.ServerName = clusterProxyServiceName + "." + ns + ".svc"
 		return
 	}
-	ns := operatorNamespace
-	if ns == "" {
-		ns = defaultMCENamespace
+
+	if dialHost != "" && !isLoopbackHost(dialHost) {
+		tlsCfg.ServerName = dialHost
 	}
-	tlsCfg.ServerName = clusterProxyServiceName + "." + ns + ".svc"
 }
 
 // buildHTTPClient builds an *http.Client using the hub rest.Config for mTLS/auth

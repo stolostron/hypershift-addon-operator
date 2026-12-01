@@ -36,8 +36,8 @@ The `launch.json` already sets `CLUSTER_PROXY_URL=https://localhost:9092` and
 the in-cluster `cluster-proxy-addon-user` DNS name while dialing `localhost`; full chain verify).
 Optional `CLUSTER_PROXY_TLS_SERVER_NAME` overrides that ServerName.
 
-Kind e2e uses `CLUSTER_PROXY_TRUST_SELF_SIGNED=true` instead — the OCM user-server cert is
-self-signed, not service-ca signed.
+Kind e2e seeds the cluster-proxy user-server serving cert into `openshift-service-ca.crt` via
+`hack/install_cluster_proxy.sh` so the same trust path as production hubs is exercised.
 
 ## 3. Test the API
 
