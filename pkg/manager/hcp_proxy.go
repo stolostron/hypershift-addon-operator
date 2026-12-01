@@ -57,6 +57,9 @@ const (
 	clusterProxyServiceName = "cluster-proxy-addon-user"
 	clusterProxyServicePort = 9092
 
+	// defaultMCENamespace is the MCE target namespace when no MultiClusterEngine CR or POD_NAMESPACE is set.
+	defaultMCENamespace = "multicluster-engine"
+
 	// OpenShift namespace-injected bundle (primary) and cluster-wide CMs (fallback).
 	openShiftServiceCANamespace       = "openshift-config-managed"
 	openShiftNamespaceServiceCAConfig = "openshift-service-ca.crt"
@@ -279,14 +282,14 @@ func StartHCPProxy(
 
 // resolveOperatorNamespace returns the MCE target namespace (defaults to multicluster-engine).
 func resolveOperatorNamespace(ctx context.Context, hubClient client.Client, log logr.Logger) string {
-	ns := "multicluster-engine"
+	ns := defaultMCENamespace
 	mceList := &mcev1.MultiClusterEngineList{}
 	if err := hubClient.List(ctx, mceList); err == nil && len(mceList.Items) > 0 {
 		if mceList.Items[0].Spec.TargetNamespace != "" {
 			ns = mceList.Items[0].Spec.TargetNamespace
 		}
 	} else if err != nil {
-		log.Error(err, "failed to list MultiClusterEngine, defaulting namespace to multicluster-engine")
+		log.Error(err, "failed to list MultiClusterEngine, defaulting namespace", "namespace", defaultMCENamespace)
 	}
 	return ns
 }
@@ -332,7 +335,7 @@ func clusterProxyNamespace(operatorNamespace string) string {
 	if podNS := os.Getenv("POD_NAMESPACE"); podNS != "" {
 		return podNS
 	}
-	return "multicluster-engine"
+	return defaultMCENamespace
 }
 
 // inClusterServiceURL builds https://<svc>.<ns>.svc:<port><path>.
@@ -1451,7 +1454,7 @@ func applyClusterProxyTLSOverrides(tlsCfg *tls.Config, operatorNamespace, cluste
 	}
 	ns := operatorNamespace
 	if ns == "" {
-		ns = "multicluster-engine"
+		ns = defaultMCENamespace
 	}
 	tlsCfg.ServerName = clusterProxyServiceName + "." + ns + ".svc"
 }
