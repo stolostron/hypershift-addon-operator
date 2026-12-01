@@ -1389,16 +1389,66 @@ func applyServiceCAPEMToTLSConfig(tlsCfg *tls.Config, serviceCAPEM []byte) error
 	return nil
 }
 
-// applyClusterProxyDevTLSOverride supports CLUSTER_PROXY_INSECURE for local kubectl port-forward.
-// The forward target is often https://localhost:9092 while the cluster-proxy serving cert lists
-// in-cluster DNS SANs. TLS verification stays enabled; ServerName is set to the service DNS name
-// so the handshake matches the certificate (same pattern as oc curl --resolve).
-func applyClusterProxyDevTLSOverride(tlsCfg *tls.Config, operatorNamespace string) {
+// clusterProxyDialHost returns the hostname used when dialing cluster-proxy (override URL or config).
+func clusterProxyDialHost(clusterProxyURL string) string {
+	for _, raw := range []string{clusterProxyURL, os.Getenv("CLUSTER_PROXY_URL")} {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if host := u.Hostname(); host != "" {
+			return host
+		}
+	}
+	return ""
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+// applyClusterProxyTLSOverrides applies kind/e2e and local-dev TLS adjustments.
+//
+// CLUSTER_PROXY_TRUST_SELF_SIGNED (kind e2e only): OCM cluster-proxy user-server uses a
+// self-signed serving cert — custom peer verify accepts the cert without InsecureSkipVerify.
+//
+// CLUSTER_PROXY_INSECURE (local port-forward): dial target is loopback while the serving
+// cert lists in-cluster DNS SANs; set ServerName so chain verification still runs.
+func applyClusterProxyTLSOverrides(tlsCfg *tls.Config, operatorNamespace, clusterProxyURL string) {
+	dialHost := clusterProxyDialHost(clusterProxyURL)
+
+	if os.Getenv("CLUSTER_PROXY_TRUST_SELF_SIGNED") == "true" {
+		if sn := os.Getenv("CLUSTER_PROXY_TLS_SERVER_NAME"); sn != "" {
+			tlsCfg.ServerName = sn
+		} else if dialHost != "" {
+			tlsCfg.ServerName = dialHost
+		}
+		tlsCfg.VerifyPeerCertificate = func(_ [][]byte, _ [][]*x509.Certificate) error {
+			return nil
+		}
+		return
+	}
+
 	if os.Getenv("CLUSTER_PROXY_INSECURE") != "true" {
 		return
 	}
 	if sn := os.Getenv("CLUSTER_PROXY_TLS_SERVER_NAME"); sn != "" {
 		tlsCfg.ServerName = sn
+		return
+	}
+	if !isLoopbackHost(dialHost) {
 		return
 	}
 	ns := operatorNamespace
@@ -1428,7 +1478,7 @@ func (p *hcpProxy) buildHTTPClient(ctx context.Context, timeout time.Duration) (
 		return nil, fmt.Errorf("apply OpenShift service CA to cluster-proxy TLS config: %w", err)
 	}
 
-	applyClusterProxyDevTLSOverride(tlsCfg, p.operatorNamespace)
+	applyClusterProxyTLSOverrides(tlsCfg, p.operatorNamespace, p.clusterProxyURL)
 
 	base := &http.Transport{
 		TLSClientConfig: tlsCfg,

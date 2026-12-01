@@ -36,6 +36,9 @@ The `launch.json` already sets `CLUSTER_PROXY_URL=https://localhost:9092` and
 the in-cluster `cluster-proxy-addon-user` DNS name while dialing `localhost`; full chain verify).
 Optional `CLUSTER_PROXY_TLS_SERVER_NAME` overrides that ServerName.
 
+Kind e2e uses `CLUSTER_PROXY_TRUST_SELF_SIGNED=true` instead — the OCM user-server cert is
+self-signed, not service-ca signed.
+
 ## 3. Test the API
 
 All requests require the identity headers that the kube-apiserver normally injects on an

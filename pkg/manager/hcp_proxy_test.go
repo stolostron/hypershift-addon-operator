@@ -3458,6 +3458,7 @@ func Test_buildHTTPClient_WhenServiceCAPEMSet_ItShouldVerifyClusterProxyStyleSer
 	}
 	p.serviceCAPEM = serviceCAPEM
 	t.Setenv("CLUSTER_PROXY_INSECURE", "")
+	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "")
 	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
 	require.NoError(t, err, "buildHTTPClient with hub CA and service CA PEM")
 
@@ -3492,6 +3493,7 @@ func Test_buildHTTPClient_WhenServiceCAPEMMissing_ItShouldFailTLSVerify(t *testi
 	}
 	p.serviceCAPEM = nil
 	t.Setenv("CLUSTER_PROXY_INSECURE", "")
+	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "")
 
 	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
 	require.NoError(t, err, "buildHTTPClient without service CA should still construct client")
@@ -3531,6 +3533,7 @@ func Test_buildHTTPClient_WhenConfigMapGone_ItShouldReuseLastServiceCAPEM(t *tes
 		TLSClientConfig: rest.TLSClientConfig{CAData: hubCAPEM},
 	}
 	t.Setenv("CLUSTER_PROXY_INSECURE", "")
+	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "")
 
 	_, err := p.buildHTTPClient(context.Background(), 5*time.Second)
 	require.NoError(t, err, "first buildHTTPClient should load and cache service CA from ConfigMap")
@@ -3574,6 +3577,9 @@ func Test_buildHTTPClient_WhenClusterProxyInsecure_ItShouldSkipHostnameOnly(t *t
 	}
 	p.serviceCAPEM = serviceCAPEM
 	t.Setenv("CLUSTER_PROXY_INSECURE", "true")
+	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "")
+	t.Setenv("CLUSTER_PROXY_URL", "https://localhost:9092")
+	p.clusterProxyURL = "https://localhost:9092"
 
 	p.operatorNamespace = "multicluster-engine"
 	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)

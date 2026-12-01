@@ -168,8 +168,8 @@ spec:
             # POD_NAMESPACE; kind e2e overrides the Service DNS.
             - name: CLUSTER_PROXY_URL
               value: "https://cluster-proxy-addon-user.open-cluster-management-addon.svc:9092"
-            # Skip TLS verify for the self-signed user-server serving cert.
-            - name: CLUSTER_PROXY_INSECURE
+            # OCM user-server serving cert is self-signed on kind (not OpenShift service-ca).
+            - name: CLUSTER_PROXY_TRUST_SELF_SIGNED
               value: "true"
             # kind has no clusterview API — skip hub permission check.
             - name: SKIP_HUB_PERMISSION_CHECK
