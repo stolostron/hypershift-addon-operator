@@ -1422,7 +1422,7 @@ func isLoopbackHost(host string) bool {
 // applyClusterProxyTLSOverrides applies kind/e2e and local-dev TLS adjustments.
 //
 // CLUSTER_PROXY_TRUST_SELF_SIGNED (kind e2e only): OCM cluster-proxy user-server uses a
-// self-signed serving cert — custom peer verify accepts the cert without InsecureSkipVerify.
+// self-signed serving cert (no OpenShift service-ca). Not used in production hub images.
 //
 // CLUSTER_PROXY_INSECURE (local port-forward): dial target is loopback while the serving
 // cert lists in-cluster DNS SANs; set ServerName so chain verification still runs.
@@ -1435,9 +1435,7 @@ func applyClusterProxyTLSOverrides(tlsCfg *tls.Config, operatorNamespace, cluste
 		} else if dialHost != "" {
 			tlsCfg.ServerName = dialHost
 		}
-		tlsCfg.VerifyPeerCertificate = func(_ [][]byte, _ [][]*x509.Certificate) error {
-			return nil
-		}
+		tlsCfg.InsecureSkipVerify = true // NOSONAR go:S4830 — gated on CLUSTER_PROXY_TRUST_SELF_SIGNED for kind e2e
 		return
 	}
 

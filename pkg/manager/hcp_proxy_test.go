@@ -3600,6 +3600,47 @@ func Test_buildHTTPClient_WhenClusterProxyInsecure_ItShouldSkipHostnameOnly(t *t
 		"port-forward style call should succeed when chain is trusted")
 }
 
+func Test_buildHTTPClient_WhenTrustSelfSigned_ItShouldReachSelfSignedUserServer(t *testing.T) {
+	_, tlsCert := testCAAndServerCert(t, "cluster-proxy-addon-user.open-cluster-management-addon.svc")
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	hubCAPEM, hubTLSCert := testCAAndServerCert(t, "127.0.0.1")
+	hubSrv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	hubSrv.TLS = &tls.Config{Certificates: []tls.Certificate{hubTLSCert}, MinVersion: tls.VersionTLS12}
+	hubSrv.StartTLS()
+	t.Cleanup(hubSrv.Close)
+
+	p := newTestProxy(t)
+	p.hubConfig = &rest.Config{
+		Host:            hubSrv.URL,
+		TLSClientConfig: rest.TLSClientConfig{CAData: hubCAPEM},
+	}
+	p.clusterProxyURL = "https://cluster-proxy-addon-user.open-cluster-management-addon.svc:9092"
+	t.Setenv("CLUSTER_PROXY_INSECURE", "")
+	t.Setenv("CLUSTER_PROXY_TRUST_SELF_SIGNED", "true")
+
+	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
+	require.NoError(t, err, "buildHTTPClient for kind e2e cluster-proxy path")
+	transport := client.Transport.(*http.Transport)
+	assert.True(t, transport.TLSClientConfig.InsecureSkipVerify,
+		"kind e2e self-signed user-server requires skip-verify; gated on CLUSTER_PROXY_TRUST_SELF_SIGNED")
+	assert.Equal(t, "cluster-proxy-addon-user.open-cluster-management-addon.svc",
+		transport.TLSClientConfig.ServerName, "ServerName should match in-cluster cluster-proxy URL")
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	require.NoError(t, err, "build GET for self-signed cluster-proxy user-server")
+	resp, err := client.Transport.RoundTrip(req)
+	require.NoError(t, err, "TRUST_SELF_SIGNED should complete TLS to self-signed user-server")
+	require.NoError(t, resp.Body.Close(), "close response body")
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "cluster-proxy user-server handshake should succeed on kind")
+}
+
 func Test_buildHTTPClient_WhenClusterProxyInsecureAndWrongCA_ItShouldRejectTLS(t *testing.T) {
 	_, tlsCert := testCAAndServerCert(t, "cluster-proxy-addon-user.multicluster-engine.svc")
 	untrustedCAPEM, _ := testCAAndServerCert(t, "other-ca")
