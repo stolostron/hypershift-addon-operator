@@ -177,6 +177,7 @@ seed_hcp_proxy_cluster_proxy_serving_ca() {
   fi
 
   echo "Seeding openshift-service-ca.crt in ${mce_ns} from cluster-proxy secret ${secret_name}"
+  ${KUBECTL} create namespace "${mce_ns}" --dry-run=client -o yaml | ${KUBECTL} apply -f -
   ${KUBECTL} create configmap openshift-service-ca.crt -n "${mce_ns}" \
     --from-literal="${ca_key}=${cert_pem}" \
     --dry-run=client -o yaml | ${KUBECTL} apply -f -

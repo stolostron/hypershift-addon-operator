@@ -236,6 +236,7 @@ e2e-hcp-proxy-setup: ensure-kind ## Spin up kind + OCM, build & load image, depl
 	build_pid=$$!; \
 	$(MAKE) kind-create KIND_CLUSTER_NAME="$(KIND_CLUSTER_NAME)"; \
 	$(MAKE) deploy-ocm; \
+	$(KUBECTL) create namespace multicluster-engine --dry-run=client -o yaml | $(KUBECTL) apply -f -; \
 	$(MAKE) deploy-cluster-proxy; \
 	$(MAKE) deploy-hypershift-crds; \
 	$(KUBECTL) apply -f test/e2e/supported-versions-configmap.yaml; \
