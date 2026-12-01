@@ -22,9 +22,9 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
-	libgocrypto "github.com/openshift/library-go/pkg/crypto"
 	tlspkg "github.com/openshift/controller-runtime-common/pkg/tls"
 	hypershiftv1beta1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
+	libgocrypto "github.com/openshift/library-go/pkg/crypto"
 	mcev1 "github.com/stolostron/backplane-operator/api/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,8 +34,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
@@ -3453,7 +3453,7 @@ func Test_buildHTTPClient_WhenServiceCAPEMSet_ItShouldVerifyClusterProxyStyleSer
 
 	p := newTestProxy(t)
 	p.hubConfig = &rest.Config{
-		Host: hubSrv.URL,
+		Host:            hubSrv.URL,
 		TLSClientConfig: rest.TLSClientConfig{CAData: hubCAPEM},
 	}
 	p.serviceCAPEM = serviceCAPEM
@@ -3500,4 +3500,53 @@ func Test_buildHTTPClient_WhenServiceCAPEMMissing_ItShouldFailTLSVerify(t *testi
 	require.NoError(t, err, "build GET for service-CA-signed server")
 	_, err = client.Transport.RoundTrip(req)
 	require.Error(t, err, "without service CA PEM, TLS verify to cluster-proxy-style server must fail")
+}
+
+func Test_buildHTTPClient_WhenConfigMapGone_ItShouldReuseLastServiceCAPEM(t *testing.T) {
+	serviceCAPEM, tlsCert := testCAAndServerCert(t, "127.0.0.1")
+	nsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      openShiftNamespaceServiceCAConfig,
+			Namespace: "multicluster-engine",
+		},
+		Data: map[string]string{openShiftServiceCADataKey: string(serviceCAPEM)},
+	}
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	hubCAPEM, hubTLSCert := testCAAndServerCert(t, "127.0.0.1")
+	hubSrv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	hubSrv.TLS = &tls.Config{Certificates: []tls.Certificate{hubTLSCert}, MinVersion: tls.VersionTLS12}
+	hubSrv.StartTLS()
+	t.Cleanup(hubSrv.Close)
+
+	p := newTestProxy(t, nsCM)
+	p.hubConfig = &rest.Config{
+		Host:            hubSrv.URL,
+		TLSClientConfig: rest.TLSClientConfig{CAData: hubCAPEM},
+	}
+	t.Setenv("CLUSTER_PROXY_INSECURE", "")
+
+	_, err := p.buildHTTPClient(context.Background(), 5*time.Second)
+	require.NoError(t, err, "first buildHTTPClient should load and cache service CA from ConfigMap")
+	require.NotEmpty(t, p.serviceCAPEM, "cached service CA PEM should be stored after successful reload")
+
+	require.NoError(t, p.hubClient.Delete(context.Background(), nsCM),
+		"remove service CA ConfigMap to simulate transient RBAC or apiserver miss")
+
+	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
+	require.NoError(t, err, "buildHTTPClient should succeed using last cached service CA when reload finds nothing")
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	require.NoError(t, err, "build GET against service-CA-signed cluster-proxy server")
+	resp, err := client.Transport.RoundTrip(req)
+	require.NoError(t, err, "cached service CA should still verify cluster-proxy TLS after ConfigMap removed")
+	require.NoError(t, resp.Body.Close(), "close response body")
+	assert.Equal(t, http.StatusOK, resp.StatusCode,
+		"RoundTrip should succeed when last good service CA PEM is retained across reload miss")
 }

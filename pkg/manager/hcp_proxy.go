@@ -61,6 +61,8 @@ const (
 	openShiftServiceCANamespace       = "openshift-config-managed"
 	openShiftNamespaceServiceCAConfig = "openshift-service-ca.crt"
 	openShiftServiceCADataKey         = "service-ca.crt"
+	// Caps ConfigMap reads for service CA so HCP proxy startup and client build do not hang.
+	serviceCALoadTimeout = 15 * time.Second
 
 	// Mount path for the Secret created by service-ca-operator (OpenShift only).
 	hcpProxyTLSDir = "/etc/hcp-proxy/tls"
@@ -206,7 +208,9 @@ func StartHCPProxy(
 	clusterProxyURL := resolveClusterProxyURL(ctx, hubClient, operatorNamespace, log)
 
 	// Startup snapshot for logging; buildHTTPClient re-reads ConfigMaps per outbound request.
-	serviceCAPEM := loadOpenShiftServiceCAPEM(ctx, hubClient, operatorNamespace, log)
+	loadCtx, loadCancel := context.WithTimeout(ctx, serviceCALoadTimeout)
+	serviceCAPEM := loadOpenShiftServiceCAPEM(loadCtx, hubClient, operatorNamespace, log)
+	loadCancel()
 
 	hubDynClient, err := dynamic.NewForConfig(hubConfig)
 	if err != nil {
@@ -1347,6 +1351,22 @@ func loadOpenShiftServiceCAPEM(
 	return nil
 }
 
+// refreshServiceCAPEM reloads the OpenShift service CA and updates the cached PEM on success.
+// When the reload finds no bundle (missing ConfigMap or timeout), the last successful PEM is kept.
+func (p *hcpProxy) refreshServiceCAPEM(ctx context.Context) []byte {
+	if p.hubClient == nil {
+		return p.serviceCAPEM
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, serviceCALoadTimeout)
+	defer cancel()
+	pem := loadOpenShiftServiceCAPEM(loadCtx, p.hubClient, p.operatorNamespace, p.log)
+	if len(pem) == 0 {
+		return p.serviceCAPEM
+	}
+	p.serviceCAPEM = append([]byte(nil), pem...)
+	return p.serviceCAPEM
+}
+
 // applyServiceCAPEMToTLSConfig appends the OpenShift service-ca to RootCAs so HTTPS to
 // cluster-proxy-addon-user (service-ca serving cert) verifies on hub clusters.
 func applyServiceCAPEMToTLSConfig(tlsCfg *tls.Config, serviceCAPEM []byte) error {
@@ -1355,8 +1375,11 @@ func applyServiceCAPEMToTLSConfig(tlsCfg *tls.Config, serviceCAPEM []byte) error
 	}
 	if tlsCfg.RootCAs == nil {
 		pool, err := x509.SystemCertPool()
-		if err != nil || pool == nil {
-			pool = x509.NewCertPool()
+		if err != nil {
+			return fmt.Errorf("load system cert pool for cluster-proxy TLS: %w", err)
+		}
+		if pool == nil {
+			return errors.New("system cert pool unavailable for cluster-proxy TLS")
 		}
 		tlsCfg.RootCAs = pool
 	}
@@ -1380,12 +1403,7 @@ func (p *hcpProxy) buildHTTPClient(ctx context.Context, timeout time.Duration) (
 	tlsConfigFn, _ := tlspkg.NewTLSConfigFromProfile(p.profileSpec)
 	tlsConfigFn(tlsCfg)
 
-	serviceCAPEM := p.serviceCAPEM
-	if p.hubClient != nil {
-		if pem := loadOpenShiftServiceCAPEM(ctx, p.hubClient, p.operatorNamespace, p.log); len(pem) > 0 {
-			serviceCAPEM = pem
-		}
-	}
+	serviceCAPEM := p.refreshServiceCAPEM(ctx)
 
 	if err := applyServiceCAPEMToTLSConfig(tlsCfg, serviceCAPEM); err != nil {
 		return nil, fmt.Errorf("apply OpenShift service CA to cluster-proxy TLS config: %w", err)
