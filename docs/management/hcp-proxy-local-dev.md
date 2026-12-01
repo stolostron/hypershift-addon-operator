@@ -32,7 +32,9 @@ kubectl port-forward -n multicluster-engine svc/cluster-proxy-addon-user 9092:90
 ```
 
 The `launch.json` already sets `CLUSTER_PROXY_URL=https://localhost:9092` and
-`CLUSTER_PROXY_INSECURE=true` so the proxy reaches the forwarded service automatically.
+`CLUSTER_PROXY_INSECURE=true` so the proxy reaches the forwarded service (sets TLS ServerName to
+the in-cluster `cluster-proxy-addon-user` DNS name while dialing `localhost`; full chain verify).
+Optional `CLUSTER_PROXY_TLS_SERVER_NAME` overrides that ServerName.
 
 ## 3. Test the API
 

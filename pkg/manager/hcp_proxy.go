@@ -1389,6 +1389,25 @@ func applyServiceCAPEMToTLSConfig(tlsCfg *tls.Config, serviceCAPEM []byte) error
 	return nil
 }
 
+// applyClusterProxyDevTLSOverride supports CLUSTER_PROXY_INSECURE for local kubectl port-forward.
+// The forward target is often https://localhost:9092 while the cluster-proxy serving cert lists
+// in-cluster DNS SANs. TLS verification stays enabled; ServerName is set to the service DNS name
+// so the handshake matches the certificate (same pattern as oc curl --resolve).
+func applyClusterProxyDevTLSOverride(tlsCfg *tls.Config, operatorNamespace string) {
+	if os.Getenv("CLUSTER_PROXY_INSECURE") != "true" {
+		return
+	}
+	if sn := os.Getenv("CLUSTER_PROXY_TLS_SERVER_NAME"); sn != "" {
+		tlsCfg.ServerName = sn
+		return
+	}
+	ns := operatorNamespace
+	if ns == "" {
+		ns = "multicluster-engine"
+	}
+	tlsCfg.ServerName = clusterProxyServiceName + "." + ns + ".svc"
+}
+
 // buildHTTPClient builds an *http.Client using the hub rest.Config for mTLS/auth
 // and the cluster TLS profile for MinVersion + CipherSuites. This is the canonical
 // way to build outbound HTTP clients so no TLS version is hardcoded.
@@ -1409,12 +1428,7 @@ func (p *hcpProxy) buildHTTPClient(ctx context.Context, timeout time.Duration) (
 		return nil, fmt.Errorf("apply OpenShift service CA to cluster-proxy TLS config: %w", err)
 	}
 
-	// Local dev override: when cluster-proxy is reached via kubectl port-forward the
-	// server cert SAN won't match "localhost", so allow skipping TLS verification.
-	// Set CLUSTER_PROXY_INSECURE=true only in development — never in production.
-	if os.Getenv("CLUSTER_PROXY_INSECURE") == "true" {
-		tlsCfg.InsecureSkipVerify = true //nolint:gosec
-	}
+	applyClusterProxyDevTLSOverride(tlsCfg, p.operatorNamespace)
 
 	base := &http.Transport{
 		TLSClientConfig: tlsCfg,

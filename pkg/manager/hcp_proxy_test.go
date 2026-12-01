@@ -3550,3 +3550,72 @@ func Test_buildHTTPClient_WhenConfigMapGone_ItShouldReuseLastServiceCAPEM(t *tes
 	assert.Equal(t, http.StatusOK, resp.StatusCode,
 		"RoundTrip should succeed when last good service CA PEM is retained across reload miss")
 }
+
+func Test_buildHTTPClient_WhenClusterProxyInsecure_ItShouldSkipHostnameOnly(t *testing.T) {
+	serviceCAPEM, tlsCert := testCAAndServerCert(t, "cluster-proxy-addon-user.multicluster-engine.svc")
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	hubCAPEM, hubTLSCert := testCAAndServerCert(t, "127.0.0.1")
+	hubSrv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	hubSrv.TLS = &tls.Config{Certificates: []tls.Certificate{hubTLSCert}, MinVersion: tls.VersionTLS12}
+	hubSrv.StartTLS()
+	t.Cleanup(hubSrv.Close)
+
+	p := newTestProxy(t)
+	p.hubConfig = &rest.Config{
+		Host:            hubSrv.URL,
+		TLSClientConfig: rest.TLSClientConfig{CAData: hubCAPEM},
+	}
+	p.serviceCAPEM = serviceCAPEM
+	t.Setenv("CLUSTER_PROXY_INSECURE", "true")
+
+	p.operatorNamespace = "multicluster-engine"
+	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
+	require.NoError(t, err, "buildHTTPClient with CLUSTER_PROXY_INSECURE should construct client")
+	transport := client.Transport.(*http.Transport)
+	assert.False(t, transport.TLSClientConfig.InsecureSkipVerify,
+		"dev override must keep TLS verification enabled for Sonar/policy compliance")
+	assert.Equal(t, "cluster-proxy-addon-user.multicluster-engine.svc",
+		transport.TLSClientConfig.ServerName,
+		"port-forward dev mode should match in-cluster DNS SAN on the serving cert")
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	require.NoError(t, err, "build GET against cert with non-localhost SAN via 127.0.0.1")
+	resp, err := client.Transport.RoundTrip(req)
+	require.NoError(t, err, "CLUSTER_PROXY_INSECURE should verify chain and match ServerName to SAN")
+	require.NoError(t, resp.Body.Close(), "close response body")
+	assert.Equal(t, http.StatusOK, resp.StatusCode,
+		"port-forward style call should succeed when chain is trusted")
+}
+
+func Test_buildHTTPClient_WhenClusterProxyInsecureAndWrongCA_ItShouldRejectTLS(t *testing.T) {
+	_, tlsCert := testCAAndServerCert(t, "cluster-proxy-addon-user.multicluster-engine.svc")
+	untrustedCAPEM, _ := testCAAndServerCert(t, "other-ca")
+
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	p := newTestProxy(t)
+	p.hubConfig = &rest.Config{
+		Host:            "https://127.0.0.1",
+		TLSClientConfig: rest.TLSClientConfig{CAData: untrustedCAPEM},
+	}
+	p.serviceCAPEM = untrustedCAPEM
+	t.Setenv("CLUSTER_PROXY_INSECURE", "true")
+
+	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
+	require.NoError(t, err, "buildHTTPClient should still construct")
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	require.NoError(t, err, "build GET for wrong-CA negative test")
+	_, err = client.Transport.RoundTrip(req)
+	require.Error(t, err, "CLUSTER_PROXY_INSECURE must not accept an untrusted certificate chain")
+}
