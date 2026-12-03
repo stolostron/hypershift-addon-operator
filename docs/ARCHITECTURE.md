@@ -17,8 +17,9 @@ The hub-side addon manager built on `open-cluster-management.io/addon-framework`
 - **Template rendering:** Renders Helm-like templates (`pkg/manager/manifests/templates/`) into ManifestWork resources per managed cluster. Injects cluster-specific values (images, TLS config, pull secrets, feature flags).
 - **Registration:** Handles addon CSR signing and approval for spoke agents.
 - **Custom controllers:**
-  - `DiscoveryConfigController` — manages MCE discovery configuration across clusters
-  - `CLIDownloadInstall` — installs the `hcp` CLI download route
+    - `DiscoveryConfigController` — manages MCE discovery configuration across clusters
+    - `CLIDownloadInstall` — installs the `hcp` CLI download route
+    - **HCP proxy** (`pkg/manager/hcp_proxy.go`) — aggregated API `hcp.ocm.io/v1alpha1` so hub clients (`hcp from-hub`, `oc`) can operate on HostedClusters without a hosting-cluster kubeconfig. Outbound spoke traffic goes through OCM cluster-proxy. Auth contract: [from-hub-cli.md](./management/from-hub-cli.md).
 
 ### Spoke Agent (`pkg/agent/`)
 
@@ -26,7 +27,7 @@ The spoke-side controllers that run on each managed cluster:
 
 - **HostedCluster reconciler** — watches `HostedCluster` CRs, copies kubeconfig/kubeadmin secrets, generates external-managed-kubeconfig for klusterlet, computes placement scores.
 - **Install/Upgrade controller** (`pkg/install/`) — installs, upgrades, and configures the HyperShift operator Deployment. Manages install flags, pull secrets, OIDC credentials, private link credentials, and node placement.
-- **Addon status controller** — reports addon health back to the hub via `ManagedClusterAddOn` conditions.
+- **Addon status controller** — reports addon health back to the hub via `ManagedClusterAddOn` conditions. On *remote* hosting clusters it also ensures ClusterRoleBinding `hypershift-addon-hcp-from-hub` so cluster-proxy’s mapped hub manager User can manage HostedClusters (HCP proxy cannot send `Impersonate-*` to remote spokes).
 - **Auto-import controller** — automatically imports hosted clusters as managed clusters.
 - **Discovery agent** — discovers hosted clusters for the discovery service.
 - **External secret controller** — manages external secret synchronization.
@@ -87,6 +88,7 @@ Manages the HyperShift operator on spoke clusters:
 - **Single binary, multiple modes:** `cmd/main.go` uses Cobra subcommands (`manager`, `agent`, `cleanup`) — same image for hub and spoke.
 - **Template-based deployment:** Agent Deployment is rendered from Go templates with per-cluster values (TLS profile, images, feature flags), enabling configuration without code changes.
 - **Dynamic TLS configuration:** Both the kube-rbac-proxy sidecar and client connections read the cluster's `APIServer` TLS profile dynamically, falling back to Intermediate (TLS 1.2) if unavailable.
+- **HCP proxy spoke identity:** On `local-cluster`, the proxy sends `Impersonate-User`/`Impersonate-Group` (hub token is valid). On a remote hosting cluster it omits those headers so cluster-proxy hub-TokenReviews the operator token; Impersonate-* would forward the hub bearer token and the spoke API returns 401. Hub `managedcluster:admin` remains the user gate.
 - **Label propagation:** ManagedCluster sync controller implements bidirectional label sync between HostedCluster CRs and ManagedCluster resources across ACM hub and MCE hub, with conflict resolution and system label exclusions.
 - **Node placement propagation:** Agent reads its own pod's nodeSelector/tolerations (inherited from AddOnDeploymentConfig) and applies them to the HyperShift operator Deployment.
 

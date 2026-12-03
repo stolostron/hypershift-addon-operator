@@ -19,6 +19,19 @@ const (
 	// AgentInstallationNamespace is the namespace on the managed cluster to install the addon agent.
 	AgentInstallationNamespace = "open-cluster-management-agent-addon"
 
+	// LocalClusterName is the well-known ManagedCluster name for the hub itself.
+	LocalClusterName = "local-cluster"
+
+	// Hub manager ServiceAccount used by the HCP proxy. cluster-proxy maps a hub
+	// SA token on a remote spoke to User cluster:hub:system:serviceaccount:<ns>:<name>.
+	HubManagerServiceAccountNamespace = "multicluster-engine"
+	HubManagerServiceAccountName      = "hypershift-addon-manager-sa"
+
+	// HCPFromHubProxyClusterRoleBinding is created on remote hosting clusters so
+	// cluster-proxy hub-token impersonation of the hub manager SA can read/write
+	// HostedCluster resources (HCP proxy cannot send Impersonate-* to remote spokes).
+	HCPFromHubProxyClusterRoleBinding = "hypershift-addon-hcp-from-hub"
+
 	MulticlusterEnginePullSecret = "open-cluster-management-image-pull-credentials"
 
 	HypershiftDownstreamOverride = "hypershift-operator-imagestream"
@@ -97,6 +110,12 @@ const (
 	// Threshold HC cluster claim metrics label
 	MetricsLabelThresholdClusterClaim = "threshold-hc"
 )
+
+// HubManagerClusterProxyUser is the spoke User name cluster-proxy uses when a hub
+// ServiceAccount token is hub-TokenReviewed for a remote managed cluster.
+func HubManagerClusterProxyUser() string {
+	return "cluster:hub:system:serviceaccount:" + HubManagerServiceAccountNamespace + ":" + HubManagerServiceAccountName
+}
 
 // GenerateClientConfigFromSecret generate a client config from a given secret
 func GenerateClientConfigFromSecret(secret *corev1.Secret) (*rest.Config, error) {

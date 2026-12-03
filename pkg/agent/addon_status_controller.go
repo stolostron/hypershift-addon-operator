@@ -28,11 +28,12 @@ var (
 
 // AddonStatusController reconciles Hypershift addon status
 type AddonStatusController struct {
-	spokeClient client.Client
-	hubClient   client.Client
-	log         logr.Logger
-	addonNsn    types.NamespacedName
-	clusterName string
+	spokeClient      client.Client
+	hubClient        client.Client
+	log              logr.Logger
+	addonNsn         types.NamespacedName
+	clusterName      string
+	localClusterName string
 }
 
 // AddonStatusPredicateFunctions defines which Deployment this controller should watch
@@ -65,6 +66,11 @@ func (c *AddonStatusController) SetupWithManager(mgr ctrl.Manager) error {
 func (c *AddonStatusController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	c.log.Info(fmt.Sprintf("reconciling Deployment %s", req))
 	defer c.log.Info(fmt.Sprintf("done reconcile Deployment %s", req))
+
+	if err := c.ensureHCPFromHubProxyRBAC(ctx); err != nil {
+		c.log.Error(err, "failed to ensure HCP from-hub cluster-proxy RBAC")
+		return ctrl.Result{}, err
+	}
 
 	checkExtDNS, err := c.shouldCheckExternalDNSDeployment(ctx)
 	if err != nil {

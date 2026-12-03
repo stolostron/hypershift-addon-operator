@@ -2832,7 +2832,7 @@ func Test_createOrUpdateSecretOnSpoke_WhenConflict_ItShouldPut(t *testing.T) {
 	defer spokeSrv.Close()
 
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil, "spoke-1")
 	require.NoError(t, err)
 
 	secret := &corev1.Secret{
@@ -2854,7 +2854,7 @@ func Test_createOrUpdateSecretOnSpoke_WhenCreateSucceeds_ItShouldNotPut(t *testi
 	defer spokeSrv.Close()
 
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil, "spoke-1")
 	require.NoError(t, err)
 
 	secret := &corev1.Secret{
@@ -2954,7 +2954,7 @@ func Test_createOnSpoke_WhenSpokeReturns409_ItShouldReturnSpokeConflictError(t *
 	defer spokeSrv.Close()
 
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil, "spoke-1")
 	require.NoError(t, err)
 
 	err = p.createOnSpoke(context.Background(), client, "spoke-1", "clusters", resourceHostedClusters,
@@ -3037,13 +3037,45 @@ func Test_putOnSpoke_WhenSpokeReturnsError_ItShouldReturnError(t *testing.T) {
 	defer spokeSrv.Close()
 
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil, "spoke-1")
 	require.NoError(t, err)
 
 	err = p.putOnSpoke(context.Background(), client, "spoke-1",
 		"/api/v1/namespaces/ns/secrets/s", map[string]string{"k": "v"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
+}
+
+func Test_spokeHTTPClient_WhenRemoteSpoke_ItShouldNotImpersonateCaller(t *testing.T) {
+	spokeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer spokeSrv.Close()
+	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
+	c, err := p.spokeHTTPClient(context.Background(), "alice", []string{"devs"}, "yikim-hosting")
+	require.NoError(t, err)
+	_, isImpersonating := c.Transport.(*impersonatingTransport)
+	assert.False(t, isImpersonating,
+		"Impersonate-* on a remote spoke makes cluster-proxy forward the hub token, which returns 401")
+}
+
+func Test_spokeHTTPClient_WhenLocalCluster_ItShouldImpersonateCaller(t *testing.T) {
+	spokeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer spokeSrv.Close()
+	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
+	c, err := p.spokeHTTPClient(context.Background(), "alice", []string{"devs"}, "local-cluster")
+	require.NoError(t, err)
+	it, ok := c.Transport.(*impersonatingTransport)
+	require.True(t, ok, "local-cluster still uses Impersonate-* because the hub token is valid there")
+	assert.Equal(t, "alice", it.username)
+	assert.Equal(t, []string{"devs"}, it.groups)
+}
+
+func Test_shouldImpersonateCallerOnSpoke_WhenLocalCluster_ItShouldBeTrue(t *testing.T) {
+	assert.True(t, shouldImpersonateCallerOnSpoke("local-cluster"))
+	assert.False(t, shouldImpersonateCallerOnSpoke("yikim-hosting"))
 }
 
 func Test_spokeURL_WhenClusterProxyURLEmpty_ItShouldUseDefault(t *testing.T) {

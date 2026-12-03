@@ -312,8 +312,9 @@ func (o *AgentOptions) runControllerManager(ctx context.Context) error {
 
 	addonStatusController := &AddonStatusController{
 		spokeClient: spokeKubeClient, hubClient: hubClient, log: o.Log.WithName("addon-status-controller"),
-		addonNsn:    types.NamespacedName{Namespace: o.SpokeClusterName, Name: util.AddonControllerName},
-		clusterName: o.SpokeClusterName,
+		addonNsn:         types.NamespacedName{Namespace: o.SpokeClusterName, Name: util.AddonControllerName},
+		clusterName:      o.SpokeClusterName,
+		localClusterName: getSelfManagedClusterName(ctx, spokeKubeClient, o.Log),
 	}
 
 	if err = addonStatusController.SetupWithManager(mgr); err != nil {
@@ -327,7 +328,7 @@ func (o *AgentOptions) runControllerManager(ctx context.Context) error {
 		return fmt.Errorf("unable to update initial addon status: err: %w", err)
 	}
 
-	aCtrl.localClusterName = getSelfManagedClusterName(ctx, spokeKubeClient, o.Log)
+	aCtrl.localClusterName = addonStatusController.localClusterName
 
 	externalSecretController := &ExternalSecretController{
 		hubClient:        hubClient,

@@ -24,6 +24,47 @@ hcp CLI → hub kube-apiserver → HCP proxy → cluster-proxy → hosting clust
 | Hub kubeconfig        | `$KUBECONFIG`, `~/.kube/config`, or `--hub-kubeconfig`   |
 | RBAC                  | `managedcluster:admin` permission on the hosting cluster |
 
+### KubeVirt hosted clusters
+
+Use these checks on the **hosting** cluster (for MCE local hosting, that is the hub
+/`local-cluster`). `hcp from-hub create kubevirt` does not configure OpenShift
+Virtualization; workers are KubeVirt VMs on the hosting cluster (or on a separate
+**infra** cluster when `--infra-kubeconfig-file` is set).
+
+| Requirement | Notes |
+| ----------- | ----- |
+| HyperShift on hosting cluster | MCE **`hypershift-local-hosting`** enabled when the hub is the host; `hypershift-addon` **Available** on the hosting `ManagedCluster`; HyperShift operator pods running in `hypershift` |
+| OpenShift Virtualization | **HyperConverged** instance in `openshift-cnv` (Console or CLI); **`virt-api`** and **`virt-handler`** healthy. OLM subscription alone is not enough — without a HyperConverged CR, no VM workers are created |
+| Nested virtualization | Worker nodes must expose KVM (**`/dev/kvm`**). On public clouds, use instance types/SKUs with nested virt enabled |
+| Storage class | A StorageClass for NodePool root volumes (**`--root-volume-storage-class`**). Match volume mode/access modes to your platform (see `hcp from-hub create kubevirt --help`) |
+| `clusters` namespace | Default for `hcp from-hub`; the proxy can create it on create if missing |
+| Pull secret and SSH key | **`--pull-secret`** (and optionally **`--generate-ssh`**) on the CLI, or existing Secrets in the hosting namespace referenced by the HostedCluster |
+| KubeVirt CAPI provider | Shipped with the HyperShift operator on MCE (no separate install) |
+| AWS OIDC / cloud creds | **Not required** for KubeVirt (unlike AWS/Azure HostedClusters) |
+
+**Verify on the hosting cluster (examples):**
+
+```bash
+# HyperShift
+oc get managedclusteraddon hypershift-addon -n local-cluster
+oc get deployment -n hypershift operator
+
+# OpenShift Virtualization
+oc get hyperconverged -n openshift-cnv
+oc get pods -n openshift-cnv -l kubevirt.io=virt-handler
+
+# Nested virt on a worker (expect /dev/kvm)
+oc get nodes -l node-role.kubernetes.io/worker
+
+# Storage classes for VM disks
+oc get storageclass
+```
+
+For hosting setup on the hub, see
+[Provision Hosted Cluster on MCE Local Cluster](../planning/provision_hosted_cluster_on_mce_local_cluster.md).
+Declarative examples (same platform fields) live under
+[`examples/gitops-kubevirt/01-provision/`](../../examples/gitops-kubevirt/01-provision/).
+Platform behaviour and troubleshooting: [HyperShift docs](https://hypershift-docs.netlify.app/).
 
 ---
 
@@ -372,6 +413,28 @@ hcp from-hub create agent \
   --base-domain example.com
 ```
 
+**KubeVirt**
+
+Complete [KubeVirt hosted cluster](#kubevirt-hosted-clusters) prerequisites on the hosting
+cluster first.
+
+```bash
+hcp from-hub create kubevirt \
+  --hosting-cluster local-cluster \
+  --name my-kv-cluster \
+  --release-image quay.io/openshift-release-dev/ocp-release:4.17.0-x86_64 \
+  --pull-secret ./pull-secret.json \
+  --generate-ssh \
+  --root-volume-storage-class managed-csi \
+  --memory 8Gi \
+  --cores 4
+```
+
+Omit `--base-domain` to use the management cluster apps domain. Use
+`--infra-kubeconfig-file` and `--infra-namespace` when worker VMs run on an external
+infra cluster instead of the hosting cluster. See `hcp from-hub create kubevirt --help`
+for storage class mapping, Multus networks, and root volume options.
+
 ---
 
 ## Get
@@ -482,8 +545,15 @@ The proxy:
 
 1. Checks that you hold `managedcluster:admin` on the target hosting cluster
    via the `clusterview.open-cluster-management.io` API.
-2. Impersonates your identity (`Impersonate-User`, `Impersonate-Group`) toward
-   cluster-proxy so the hosting cluster enforces its own RBAC for your user.
+2. Forwards the request through cluster-proxy:
+   - **`local-cluster`:** sends `Impersonate-User` / `Impersonate-Group` so the
+     hub API enforces your user RBAC (the hub token is valid there).
+   - **Remote hosting cluster:** does **not** send `Impersonate-*`. cluster-proxy
+     service-proxy would otherwise forward the hub token unchanged and the
+     spoke API returns **401 Unauthorized**. The spoke runs the request as
+     `cluster:hub:system:serviceaccount:multicluster-engine:hypershift-addon-manager-sa`
+     (bound by the hypershift-addon agent). Hub `managedcluster:admin` remains
+     the user authorization gate.
 
 ### Local development (kind / non-ACM)
 
