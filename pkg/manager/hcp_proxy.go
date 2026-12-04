@@ -25,6 +25,7 @@ import (
 	hypershiftv1beta1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	libgocrypto "github.com/openshift/library-go/pkg/crypto"
 	mcev1 "github.com/stolostron/backplane-operator/api/v1"
+	"github.com/stolostron/hypershift-addon-operator/pkg/util"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -59,6 +60,10 @@ const (
 
 	// defaultMCENamespace is the MCE target namespace when no MultiClusterEngine CR or POD_NAMESPACE is set.
 	defaultMCENamespace = "multicluster-engine"
+
+	// localClusterLabel marks the hub's self-managed ManagedCluster (name may not be local-cluster).
+	localClusterLabel      = "local-cluster"
+	localClusterLabelValue = "true"
 
 	// OpenShift namespace-injected bundle (primary) and cluster-wide CMs (fallback).
 	openShiftServiceCANamespace       = "openshift-config-managed"
@@ -156,8 +161,10 @@ type CreateRequest struct {
 	// resources from `hcp create cluster --render` (Agent capi-provider-role,
 	// --additional-trust-bundle, AWS proxy CA). Other GVKs are rejected before
 	// any spoke writes. Applied after Secrets and before the HostedCluster so
-	// the hypershift-operator can reference them immediately. Created as the
-	// impersonated caller; spoke RBAC is the user's, not the manager ServiceAccount.
+	// the hypershift-operator can reference them immediately.
+	// On local-cluster they are created as the impersonated caller (spoke RBAC is the user's).
+	// On a remote hosting cluster they are created as the hub manager cluster-proxy user
+	// bound to acm-hcp-hosting:admin.
 	ExtraObjects []runtime.RawExtension `json:"extraObjects,omitempty"`
 }
 
@@ -650,7 +657,7 @@ func versionAPIPath() string {
 
 func (p *hcpProxy) handleVersion(w http.ResponseWriter, r *http.Request, hostingCluster string) {
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups)
+	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups, hostingCluster)
 	if err != nil {
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return
@@ -780,7 +787,7 @@ func (p *hcpProxy) handleFinalizers(w http.ResponseWriter, r *http.Request, ns, 
 	}
 
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups)
+	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups, spokeName)
 	if err != nil {
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return
@@ -1489,19 +1496,51 @@ func (p *hcpProxy) buildHTTPClient(ctx context.Context, timeout time.Duration) (
 	return &http.Client{Transport: wrapped, Timeout: timeout}, nil
 }
 
-// spokeHTTPClient builds an http.Client that routes through cluster-proxy
-// with Impersonate-User/Group headers for the caller.
-func (p *hcpProxy) spokeHTTPClient(ctx context.Context, username string, groups []string) (*http.Client, error) {
+// spokeHTTPClient builds an http.Client that routes through cluster-proxy.
+//
+// On local-cluster (the hub), Impersonate-User/Group is required: the hub token
+// is valid on the target API and the spoke (hub) RBAC of the caller applies.
+//
+// On a remote hosting cluster, Impersonate-* must not be sent. cluster-proxy
+// service-proxy treats those headers as "pass the bearer token through unchanged",
+// and a hub token is not valid on the spoke (HTTP 401). Without Impersonate-*,
+// service-proxy hub-TokenReviews the operator token and impersonates
+// cluster:hub:system:serviceaccount:<ns>:<sa> on the spoke.
+func (p *hcpProxy) spokeHTTPClient(
+	ctx context.Context, username string, groups []string, spokeName string,
+) (*http.Client, error) {
 	c, err := p.buildHTTPClient(ctx, 30*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("%s%w", errMsgFailedSpokeClient, err)
 	}
-	c.Transport = &impersonatingTransport{
-		wrapped:  c.Transport,
-		username: username,
-		groups:   groups,
+	impersonate, err := p.shouldImpersonateCallerOnSpoke(ctx, spokeName)
+	if err != nil {
+		return nil, err
+	}
+	if impersonate {
+		c.Transport = &impersonatingTransport{
+			wrapped:  c.Transport,
+			username: username,
+			groups:   groups,
+		}
 	}
 	return c, nil
+}
+
+// shouldImpersonateCallerOnSpoke reports whether the hosting cluster is the hub's
+// self-managed cluster. That cluster is usually named local-cluster, but MCE allows
+// a rename as long as the ManagedCluster keeps the local-cluster=true label.
+// A lookup failure is returned so the caller is not silently treated as remote
+// (which would drop Impersonate-* and use the hub manager identity).
+func (p *hcpProxy) shouldImpersonateCallerOnSpoke(ctx context.Context, spokeName string) (bool, error) {
+	if spokeName == util.LocalClusterName {
+		return true, nil
+	}
+	mc := &clusterv1.ManagedCluster{}
+	if err := p.hubClient.Get(ctx, types.NamespacedName{Name: spokeName}, mc); err != nil {
+		return false, fmt.Errorf("lookup hosting cluster %s: %w", spokeName, err)
+	}
+	return mc.Labels[localClusterLabel] == localClusterLabelValue, nil
 }
 
 // impersonatingTransport injects Impersonate-User/Group headers on every request.
@@ -1562,7 +1601,7 @@ func (p *hcpProxy) handleCreate(w http.ResponseWriter, r *http.Request, ns, spok
 	)
 
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups)
+	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups, spokeName)
 	if err != nil {
 		p.log.Error(err, "failed to build spoke client", "spoke", spokeName)
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
@@ -1713,7 +1752,7 @@ func (p *hcpProxy) handleCreate(w http.ResponseWriter, r *http.Request, ns, spok
 // a failure is returned to the caller so it can be retried safely.
 func (p *hcpProxy) handleDelete(w http.ResponseWriter, r *http.Request, ns, name, spokeName string) {
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups)
+	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups, spokeName)
 	if err != nil {
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return
@@ -1930,7 +1969,7 @@ func (p *hcpProxy) handlePatchResources(w http.ResponseWriter, r *http.Request, 
 	}
 
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups)
+	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups, spokeName)
 	if err != nil {
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return
@@ -2013,7 +2052,7 @@ func (p *hcpProxy) putOnSpoke(
 // Resources created via this proxy carry the label hcp.ocm.io/created-via=hcp-from-hub.
 func (p *hcpProxy) handleGetResources(w http.ResponseWriter, r *http.Request, ns, name, spokeName string) {
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups)
+	hcpClient, err := p.spokeHTTPClient(r.Context(), username, groups, spokeName)
 	if err != nil {
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return

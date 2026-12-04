@@ -960,9 +960,12 @@ func (suite *AgentTestSuite) TestInitialAddonStatus() {
 	suite.Nil(err, "err nil when hypershift-addon ManagedClusterAddOn test condition is set successfully for local-cluster")
 
 	addonStatusController := &AddonStatusController{
-		suite.controller.hubClient, suite.controller.hubClient, suite.controller.log,
-		types.NamespacedName{Namespace: suite.controller.clusterName, Name: util.AddonControllerName},
-		suite.controller.clusterName,
+		spokeClient:      suite.controller.hubClient,
+		hubClient:        suite.controller.hubClient,
+		log:              suite.controller.log,
+		addonNsn:         types.NamespacedName{Namespace: suite.controller.clusterName, Name: util.AddonControllerName},
+		clusterName:      suite.controller.clusterName,
+		localClusterName: util.LocalClusterName,
 	}
 
 	err = addonStatusController.UpdateInitialStatus(ctx)

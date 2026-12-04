@@ -516,6 +516,7 @@ func (o *override) getValueForAgentTemplate(cluster *clusterv1.ManagedCluster,
 		MulticlusterEnginePullSecret        string
 		TLSMinVersion                       string
 		TLSCipherSuites                     string
+		HubManagerNamespace                 string
 	}{
 		KubeConfigSecret:                    fmt.Sprintf("%s-hub-kubeconfig", addon.Name),
 		AddonInstallNamespace:               installNamespace,
@@ -533,6 +534,7 @@ func (o *override) getValueForAgentTemplate(cluster *clusterv1.ManagedCluster,
 		MulticlusterEnginePullSecret:        util.MulticlusterEnginePullSecret,
 		TLSMinVersion:                       tlsMinVersion,
 		TLSCipherSuites:                     tlsCipherSuites,
+		HubManagerNamespace:                 o.operatorNamespace,
 	}
 
 	return addonfactory.StructToValues(manifestConfig), nil

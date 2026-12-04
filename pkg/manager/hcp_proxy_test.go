@@ -522,7 +522,7 @@ func Test_handleVersion_WhenServerVersionMissing_ItShouldReturn502(t *testing.T)
 		http.StatusOK,
 		`{"data":{}}`,
 	)
-	p := newTestProxyWithSpokeURL(t, spoke.URL)
+	p := newTestProxyWithSpokeURL(t, spoke.URL, remoteManagedCluster("spoke-1"))
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -545,7 +545,7 @@ func Test_handleVersion_WhenSpokeReturnsVersion_ItShouldReturnServerVersion(t *t
 		http.StatusOK,
 		`{"data":{"server-version":"server-sha","supported-versions":"{\"versions\":[\"4.17\",\"4.16\"]}"}}`,
 	)
-	p := newTestProxyWithSpokeURL(t, spoke.URL)
+	p := newTestProxyWithSpokeURL(t, spoke.URL, remoteManagedCluster("spoke-1"))
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -565,7 +565,7 @@ func Test_handleVersion_WhenSpokeReturnsVersion_ItShouldReturnServerVersion(t *t
 
 func Test_handleVersion_WhenSupportedVersionsAreMissing_ItShouldReturn502(t *testing.T) {
 	spoke := newTestSpokeServer(t, http.StatusOK, `{"data":{"server-version":"server-sha"}}`)
-	p := newTestProxyWithSpokeURL(t, spoke.URL)
+	p := newTestProxyWithSpokeURL(t, spoke.URL, remoteManagedCluster("spoke-1"))
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 
@@ -577,7 +577,7 @@ func Test_handleVersion_WhenSupportedVersionsAreMissing_ItShouldReturn502(t *tes
 func Test_handleVersion_WhenSupportedVersionsAreInvalid_ItShouldReturn502(t *testing.T) {
 	spoke := newTestSpokeServer(t, http.StatusOK,
 		`{"data":{"server-version":"server-sha","supported-versions":"not-json"}}`)
-	p := newTestProxyWithSpokeURL(t, spoke.URL)
+	p := newTestProxyWithSpokeURL(t, spoke.URL, remoteManagedCluster("spoke-1"))
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 
@@ -588,7 +588,7 @@ func Test_handleVersion_WhenSupportedVersionsAreInvalid_ItShouldReturn502(t *tes
 
 func Test_handleVersion_WhenSpokeReturnsMalformedConfigMap_ItShouldReturn500(t *testing.T) {
 	spoke := newTestSpokeServer(t, http.StatusOK, `{`)
-	p := newTestProxyWithSpokeURL(t, spoke.URL)
+	p := newTestProxyWithSpokeURL(t, spoke.URL, remoteManagedCluster("spoke-1"))
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -609,7 +609,7 @@ func Test_handleVersion_WhenSupportedVersionsConfigMapIsNotFound_ItShouldReturn4
 		http.StatusNotFound,
 		`{"message":"ConfigMap not found"}`,
 	)
-	p := newTestProxyWithSpokeURL(t, spoke.URL)
+	p := newTestProxyWithSpokeURL(t, spoke.URL, remoteManagedCluster("spoke-1"))
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -630,7 +630,7 @@ func Test_handleVersion_WhenSpokeReturnsInternalServerError_ItShouldReturn502(t 
 		http.StatusInternalServerError,
 		`{"message":"internal server error"}`,
 	)
-	p := newTestProxyWithSpokeURL(t, spoke.URL)
+	p := newTestProxyWithSpokeURL(t, spoke.URL, remoteManagedCluster("spoke-1"))
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -650,7 +650,7 @@ func Test_handleVersion_WhenSpokeIsUnreachable_ItShouldReturn502(t *testing.T) {
 	spokeURL := spoke.URL
 	spoke.Close()
 
-	p := newTestProxyWithSpokeURL(t, spokeURL)
+	p := newTestProxyWithSpokeURL(t, spokeURL, remoteManagedCluster("spoke-1"))
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 
@@ -2817,6 +2817,10 @@ func Test_deleteExtraObjectsForHostedCluster_WhenHostedClusterIsMissing_ItShould
 
 // --- createOrUpdateSecretOnSpoke ---
 
+func remoteManagedCluster(name string) *clusterv1.ManagedCluster {
+	return &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
+}
+
 func Test_createOrUpdateSecretOnSpoke_WhenConflict_ItShouldPut(t *testing.T) {
 	var methods []string
 	spokeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2831,8 +2835,8 @@ func Test_createOrUpdateSecretOnSpoke_WhenConflict_ItShouldPut(t *testing.T) {
 	}))
 	defer spokeSrv.Close()
 
-	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
+	p := newTestProxyWithSpokeURL(t, spokeSrv.URL, remoteManagedCluster("spoke-1"))
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil, "spoke-1")
 	require.NoError(t, err)
 
 	secret := &corev1.Secret{
@@ -2853,8 +2857,8 @@ func Test_createOrUpdateSecretOnSpoke_WhenCreateSucceeds_ItShouldNotPut(t *testi
 	}))
 	defer spokeSrv.Close()
 
-	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
+	p := newTestProxyWithSpokeURL(t, spokeSrv.URL, remoteManagedCluster("spoke-1"))
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil, "spoke-1")
 	require.NoError(t, err)
 
 	secret := &corev1.Secret{
@@ -2953,8 +2957,8 @@ func Test_createOnSpoke_WhenSpokeReturns409_ItShouldReturnSpokeConflictError(t *
 	}))
 	defer spokeSrv.Close()
 
-	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
+	p := newTestProxyWithSpokeURL(t, spokeSrv.URL, remoteManagedCluster("spoke-1"))
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil, "spoke-1")
 	require.NoError(t, err)
 
 	err = p.createOnSpoke(context.Background(), client, "spoke-1", "clusters", resourceHostedClusters,
@@ -3036,14 +3040,71 @@ func Test_putOnSpoke_WhenSpokeReturnsError_ItShouldReturnError(t *testing.T) {
 	}))
 	defer spokeSrv.Close()
 
-	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
+	p := newTestProxyWithSpokeURL(t, spokeSrv.URL, remoteManagedCluster("spoke-1"))
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil, "spoke-1")
 	require.NoError(t, err)
 
 	err = p.putOnSpoke(context.Background(), client, "spoke-1",
 		"/api/v1/namespaces/ns/secrets/s", map[string]string{"k": "v"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
+}
+
+func Test_spokeHTTPClient_WhenRemoteSpoke_ItShouldNotImpersonateCaller(t *testing.T) {
+	spokeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer spokeSrv.Close()
+	p := newTestProxyWithSpokeURL(t, spokeSrv.URL, remoteManagedCluster("yikim-hosting"))
+	c, err := p.spokeHTTPClient(context.Background(), "alice", []string{"devs"}, "yikim-hosting")
+	require.NoError(t, err, "spokeHTTPClient should build a client for a remote spoke")
+	_, isImpersonating := c.Transport.(*impersonatingTransport)
+	assert.False(t, isImpersonating,
+		"Impersonate-* on a remote spoke makes cluster-proxy forward the hub token, which returns 401")
+}
+
+func Test_spokeHTTPClient_WhenLocalCluster_ItShouldImpersonateCaller(t *testing.T) {
+	spokeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer spokeSrv.Close()
+	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
+	c, err := p.spokeHTTPClient(context.Background(), "alice", []string{"devs"}, "local-cluster")
+	require.NoError(t, err, "spokeHTTPClient should build a client for local-cluster")
+	it, ok := c.Transport.(*impersonatingTransport)
+	require.True(t, ok, "local-cluster still uses Impersonate-* because the hub token is valid there")
+	assert.Equal(t, "alice", it.username, "impersonated username must match the caller")
+	assert.Equal(t, []string{"devs"}, it.groups, "impersonated groups must match the caller")
+}
+
+func Test_shouldImpersonateCallerOnSpoke_WhenLocalCluster_ItShouldBeTrue(t *testing.T) {
+	p := newTestProxy(t, remoteManagedCluster("yikim-hosting"))
+	impersonate, err := p.shouldImpersonateCallerOnSpoke(context.Background(), "local-cluster")
+	require.NoError(t, err, "local-cluster classification must not depend on a hub lookup")
+	assert.True(t, impersonate, "the default self-managed name must impersonate")
+
+	impersonate, err = p.shouldImpersonateCallerOnSpoke(context.Background(), "yikim-hosting")
+	require.NoError(t, err, "a confirmed remote hosting cluster must classify without error")
+	assert.False(t, impersonate, "a remote hosting cluster must not impersonate")
+}
+
+func Test_shouldImpersonateCallerOnSpoke_WhenLookupFails_ItShouldReturnError(t *testing.T) {
+	p := newTestProxy(t)
+	_, err := p.shouldImpersonateCallerOnSpoke(context.Background(), "missing-host")
+	require.Error(t, err, "a failed hosting-cluster lookup must not be treated as remote")
+}
+
+func Test_shouldImpersonateCallerOnSpoke_WhenRenamedSelfManagedCluster_ItShouldBeTrue(t *testing.T) {
+	mc := &clusterv1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "hub-a",
+			Labels: map[string]string{localClusterLabel: localClusterLabelValue},
+		},
+	}
+	p := newTestProxy(t, mc)
+	impersonate, err := p.shouldImpersonateCallerOnSpoke(context.Background(), "hub-a")
+	require.NoError(t, err, "lookup of a renamed self-managed cluster must succeed")
+	assert.True(t, impersonate, "a renamed hub with local-cluster=true must impersonate")
 }
 
 func Test_spokeURL_WhenClusterProxyURLEmpty_ItShouldUseDefault(t *testing.T) {

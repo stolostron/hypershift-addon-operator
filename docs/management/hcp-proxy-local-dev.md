@@ -152,5 +152,7 @@ The proxy enforces two permission gates:
 
 1. **Hub gate** — `GET clusterview.open-cluster-management.io/v1alpha1/userpermissions/managedcluster:admin`
    under the caller's identity; request is denied if the target spoke is not in the bindings.
-2. **Spoke gate** — all requests are forwarded with `Impersonate-User`/`Impersonate-Group` headers
-   so the spoke cluster's own RBAC also applies.
+2. **Spoke gate** — `local-cluster` requests are forwarded with
+   `Impersonate-User`/`Impersonate-Group`. Remote hosting clusters omit those
+   headers so cluster-proxy can hub-TokenReview the operator token (Impersonate-*
+   would make the spoke API reject the hub token with 401).
