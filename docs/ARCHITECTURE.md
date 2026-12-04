@@ -27,7 +27,7 @@ The spoke-side controllers that run on each managed cluster:
 
 - **HostedCluster reconciler** — watches `HostedCluster` CRs, copies kubeconfig/kubeadmin secrets, generates external-managed-kubeconfig for klusterlet, computes placement scores.
 - **Install/Upgrade controller** (`pkg/install/`) — installs, upgrades, and configures the HyperShift operator Deployment. Manages install flags, pull secrets, OIDC credentials, private link credentials, and node placement.
-- **Addon status controller** — reports addon health back to the hub via `ManagedClusterAddOn` conditions. On *remote* hosting clusters it also ensures ClusterRoleBinding `hypershift-addon-hcp-from-hub` so cluster-proxy’s mapped hub manager User can manage HostedClusters (HCP proxy cannot send `Impersonate-*` to remote spokes).
+- **Addon status controller** — reports addon health back to the hub via `ManagedClusterAddOn` conditions. On *remote* hosting clusters it also ensures ClusterRoleBinding `hypershift-addon-hcp-from-hub` binds the cluster-proxy hub manager User to ClusterRole `acm-hcp-hosting:admin` (HCP proxy cannot send `Impersonate-*` to remote spokes).
 - **Auto-import controller** — automatically imports hosted clusters as managed clusters.
 - **Discovery agent** — discovers hosted clusters for the discovery service.
 - **External secret controller** — manages external secret synchronization.

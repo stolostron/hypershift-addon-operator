@@ -552,8 +552,8 @@ The proxy:
      service-proxy would otherwise forward the hub token unchanged and the
      spoke API returns **401 Unauthorized**. The spoke runs the request as
      `cluster:hub:system:serviceaccount:multicluster-engine:hypershift-addon-manager-sa`
-     (bound by the hypershift-addon agent). Hub `managedcluster:admin` remains
-     the user authorization gate.
+     (bound to ClusterRole `acm-hcp-hosting:admin` by the hypershift-addon agent).
+     Hub `managedcluster:admin` remains the user authorization gate.
 
 ### Local development (kind / non-ACM)
 

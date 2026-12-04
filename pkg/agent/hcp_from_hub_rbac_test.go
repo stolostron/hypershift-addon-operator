@@ -33,7 +33,7 @@ func Test_ensureHCPFromHubProxyRBAC_WhenRemoteHostingCluster_ItShouldBindHubMana
 	crb := &rbacv1.ClusterRoleBinding{}
 	require.NoError(t, cl.Get(context.Background(),
 		types.NamespacedName{Name: util.HCPFromHubProxyClusterRoleBinding}, crb))
-	assert.Equal(t, "cluster-admin", crb.RoleRef.Name)
+	assert.Equal(t, util.ACMHCPHostingAdminClusterRole, crb.RoleRef.Name)
 	require.Len(t, crb.Subjects, 1)
 	assert.Equal(t, util.HubManagerClusterProxyUser(), crb.Subjects[0].Name)
 	assert.Equal(t, rbacv1.UserKind, crb.Subjects[0].Kind)

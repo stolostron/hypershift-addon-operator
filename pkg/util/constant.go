@@ -32,6 +32,10 @@ const (
 	// HostedCluster resources (HCP proxy cannot send Impersonate-* to remote spokes).
 	HCPFromHubProxyClusterRoleBinding = "hypershift-addon-hcp-from-hub"
 
+	// ACMHCPHostingAdminClusterRole is the fine-grained ACM role (multicluster-role-assignment)
+	// for from-hub / HCP proxy on hosting clusters.
+	ACMHCPHostingAdminClusterRole = "acm-hcp-hosting:admin"
+
 	MulticlusterEnginePullSecret = "open-cluster-management-image-pull-credentials"
 
 	HypershiftDownstreamOverride = "hypershift-operator-imagestream"

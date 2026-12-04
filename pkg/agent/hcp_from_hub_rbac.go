@@ -12,7 +12,9 @@ import (
 )
 
 // ensureHCPFromHubProxyRBAC grants the hub HCP proxy ServiceAccount (as mapped by
-// cluster-proxy on a remote spoke) permission to manage HostedClusters.
+// cluster-proxy on a remote spoke) the acm-hcp-hosting:admin ClusterRole.
+//
+// That ClusterRole is installed on spokes by multicluster-role-assignment fine-grained RBAC.
 //
 // cluster-proxy service-proxy impersonates
 // cluster:hub:system:serviceaccount:<hub-ns>:<sa> when the request has no
@@ -34,7 +36,7 @@ func (c *AddonStatusController) ensureHCPFromHubProxyRBAC(ctx context.Context) e
 		crb.RoleRef = rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
 			Kind:     "ClusterRole",
-			Name:     "cluster-admin",
+			Name:     util.ACMHCPHostingAdminClusterRole,
 		}
 		crb.Subjects = []rbacv1.Subject{
 			{
