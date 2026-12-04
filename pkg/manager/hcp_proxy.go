@@ -1513,7 +1513,11 @@ func (p *hcpProxy) spokeHTTPClient(
 	if err != nil {
 		return nil, fmt.Errorf("%s%w", errMsgFailedSpokeClient, err)
 	}
-	if p.shouldImpersonateCallerOnSpoke(ctx, spokeName) {
+	impersonate, err := p.shouldImpersonateCallerOnSpoke(ctx, spokeName)
+	if err != nil {
+		return nil, err
+	}
+	if impersonate {
 		c.Transport = &impersonatingTransport{
 			wrapped:  c.Transport,
 			username: username,
@@ -1523,19 +1527,20 @@ func (p *hcpProxy) spokeHTTPClient(
 	return c, nil
 }
 
-// shouldImpersonateCallerOnSpoke is true for the hub's self-managed cluster.
-// That cluster is usually named local-cluster, but MCE allows a rename as long as
-// the ManagedCluster keeps the local-cluster=true label. Remote hosting clusters
-// must not receive Impersonate-* (see spokeHTTPClient).
-func (p *hcpProxy) shouldImpersonateCallerOnSpoke(ctx context.Context, spokeName string) bool {
+// shouldImpersonateCallerOnSpoke reports whether the hosting cluster is the hub's
+// self-managed cluster. That cluster is usually named local-cluster, but MCE allows
+// a rename as long as the ManagedCluster keeps the local-cluster=true label.
+// A lookup failure is returned so the caller is not silently treated as remote
+// (which would drop Impersonate-* and use the hub manager identity).
+func (p *hcpProxy) shouldImpersonateCallerOnSpoke(ctx context.Context, spokeName string) (bool, error) {
 	if spokeName == util.LocalClusterName {
-		return true
+		return true, nil
 	}
 	mc := &clusterv1.ManagedCluster{}
 	if err := p.hubClient.Get(ctx, types.NamespacedName{Name: spokeName}, mc); err != nil {
-		return false
+		return false, fmt.Errorf("lookup hosting cluster %s: %w", spokeName, err)
 	}
-	return mc.Labels[localClusterLabel] == localClusterLabelValue
+	return mc.Labels[localClusterLabel] == localClusterLabelValue, nil
 }
 
 // impersonatingTransport injects Impersonate-User/Group headers on every request.
