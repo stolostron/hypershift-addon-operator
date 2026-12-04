@@ -124,6 +124,7 @@ spec:
           - "--with-image-override={{ .HyeprshiftImageOverride }}"
           - "--hypershfit-operator-image={{ .HypershiftOperatorImage }}"
           - "--multicluster-pull-secret={{ .MulticlusterEnginePullSecret }}"
+          - "--hub-manager-namespace={{ .HubManagerNamespace }}"
           - --metrics-bind-address=0.0.0.0:8383
         env:
         - name: POD_NAME

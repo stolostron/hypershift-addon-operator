@@ -115,6 +115,7 @@ type AgentOptions struct {
 	ProbeAddr               string
 	PullSecretName          string
 	WithOverride            bool
+	HubManagerNamespace     string
 }
 
 // NewWorkloadAgentOptions returns the flags with default value set
@@ -135,6 +136,8 @@ func (o *AgentOptions) AddFlags(cmd *cobra.Command) {
 	flags.StringVar(&o.HypershiftOperatorImage, "hypershfit-operator-image", util.DefaultHypershiftOperatorImage,
 		"The HyperShift operator image to deploy")
 	flags.BoolVar(&o.WithOverride, "with-image-override", false, "Use image from override configmap")
+	flags.StringVar(&o.HubManagerNamespace, "hub-manager-namespace", util.HubManagerServiceAccountNamespace,
+		"Namespace of the hub hypershift-addon-manager ServiceAccount (MCE target namespace).")
 
 	flags.StringVar(&o.MetricAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flags.StringVar(&o.ProbeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -312,9 +315,10 @@ func (o *AgentOptions) runControllerManager(ctx context.Context) error {
 
 	addonStatusController := &AddonStatusController{
 		spokeClient: spokeKubeClient, hubClient: hubClient, log: o.Log.WithName("addon-status-controller"),
-		addonNsn:         types.NamespacedName{Namespace: o.SpokeClusterName, Name: util.AddonControllerName},
-		clusterName:      o.SpokeClusterName,
-		localClusterName: getSelfManagedClusterName(ctx, spokeKubeClient, o.Log),
+		addonNsn:            types.NamespacedName{Namespace: o.SpokeClusterName, Name: util.AddonControllerName},
+		clusterName:         o.SpokeClusterName,
+		localClusterName:    getSelfManagedClusterName(ctx, spokeKubeClient, o.Log),
+		hubManagerNamespace: o.HubManagerNamespace,
 	}
 
 	if err = addonStatusController.SetupWithManager(mgr); err != nil {
@@ -1561,6 +1565,7 @@ func (o *AgentOptions) runCleanup(ctx context.Context, uCtrl *install.UpgradeCon
 
 	flag.Parse()
 
+	var spokeClient client.Client
 	if uCtrl == nil {
 		spokeConfig := ctrl.GetConfigOrDie()
 
@@ -1568,6 +1573,7 @@ func (o *AgentOptions) runCleanup(ctx context.Context, uCtrl *install.UpgradeCon
 		if err != nil {
 			return fmt.Errorf("failed to create spokeUncacheClient, err: %w", err)
 		}
+		spokeClient = c
 
 		if err := hyperv1beta1.AddToScheme(scheme); err != nil {
 			log.Error(err, "unable add HyperShift APIs to scheme")
@@ -1584,6 +1590,13 @@ func (o *AgentOptions) runCleanup(ctx context.Context, uCtrl *install.UpgradeCon
 	if err := uCtrl.RunHypershiftCmdWithRetires(ctx, 3, time.Second*10, uCtrl.RunHypershiftCleanup); err != nil {
 		log.Error(err, "failed to clean up hypershift Operator")
 		return err
+	}
+
+	if spokeClient != nil {
+		if err := deleteHCPFromHubProxyRBAC(ctx, spokeClient); err != nil {
+			log.Error(err, "failed to delete HCP from-hub proxy ClusterRoleBinding")
+			return err
+		}
 	}
 
 	return nil

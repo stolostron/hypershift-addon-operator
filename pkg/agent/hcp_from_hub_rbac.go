@@ -8,6 +8,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
@@ -42,15 +43,20 @@ func (c *AddonStatusController) ensureHCPFromHubProxyRBAC(ctx context.Context) e
 			{
 				APIGroup: rbacv1.GroupName,
 				Kind:     rbacv1.UserKind,
-				Name:     util.HubManagerClusterProxyUser(),
+				Name:     util.HubManagerClusterProxyUser(c.hubManagerNamespace),
 			},
 		}
 		return nil
 	})
-	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			return nil
-		}
+	return err
+}
+
+// deleteHCPFromHubProxyRBAC removes the remote-spoke binding created by ensureHCPFromHubProxyRBAC.
+func deleteHCPFromHubProxyRBAC(ctx context.Context, spokeClient client.Client) error {
+	crb := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: util.HCPFromHubProxyClusterRoleBinding},
+	}
+	if err := spokeClient.Delete(ctx, crb); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
 	return nil

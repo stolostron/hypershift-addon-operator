@@ -45,16 +45,19 @@ Virtualization; workers are KubeVirt VMs on the hosting cluster (or on a separat
 **Verify on the hosting cluster (examples):**
 
 ```bash
-# HyperShift
-oc get managedclusteraddon hypershift-addon -n local-cluster
+# On the hub: ManagedClusterAddOn lives in the hosting ManagedCluster namespace
+oc get managedclusteraddon hypershift-addon -n <hosting-cluster-name>
+
+# On the hosting cluster
 oc get deployment -n hypershift operator
 
 # OpenShift Virtualization
 oc get hyperconverged -n openshift-cnv
 oc get pods -n openshift-cnv -l kubevirt.io=virt-handler
 
-# Nested virt on a worker (expect /dev/kvm)
-oc get nodes -l node-role.kubernetes.io/worker
+# Nested virt: pick a worker, then confirm /dev/kvm exists (expect a character device)
+NODE=$(oc get nodes -l node-role.kubernetes.io/worker -o jsonpath='{.items[0].metadata.name}')
+oc debug "node/${NODE}" -- chroot /host ls -l /dev/kvm
 
 # Storage classes for VM disks
 oc get storageclass

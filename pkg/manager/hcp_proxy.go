@@ -61,6 +61,10 @@ const (
 	// defaultMCENamespace is the MCE target namespace when no MultiClusterEngine CR or POD_NAMESPACE is set.
 	defaultMCENamespace = "multicluster-engine"
 
+	// localClusterLabel marks the hub's self-managed ManagedCluster (name may not be local-cluster).
+	localClusterLabel      = "local-cluster"
+	localClusterLabelValue = "true"
+
 	// OpenShift namespace-injected bundle (primary) and cluster-wide CMs (fallback).
 	openShiftServiceCANamespace       = "openshift-config-managed"
 	openShiftNamespaceServiceCAConfig = "openshift-service-ca.crt"
@@ -157,8 +161,10 @@ type CreateRequest struct {
 	// resources from `hcp create cluster --render` (Agent capi-provider-role,
 	// --additional-trust-bundle, AWS proxy CA). Other GVKs are rejected before
 	// any spoke writes. Applied after Secrets and before the HostedCluster so
-	// the hypershift-operator can reference them immediately. Created as the
-	// impersonated caller; spoke RBAC is the user's, not the manager ServiceAccount.
+	// the hypershift-operator can reference them immediately.
+	// On local-cluster they are created as the impersonated caller (spoke RBAC is the user's).
+	// On a remote hosting cluster they are created as the hub manager cluster-proxy user
+	// bound to acm-hcp-hosting:admin.
 	ExtraObjects []runtime.RawExtension `json:"extraObjects,omitempty"`
 }
 
@@ -1500,12 +1506,14 @@ func (p *hcpProxy) buildHTTPClient(ctx context.Context, timeout time.Duration) (
 // and a hub token is not valid on the spoke (HTTP 401). Without Impersonate-*,
 // service-proxy hub-TokenReviews the operator token and impersonates
 // cluster:hub:system:serviceaccount:<ns>:<sa> on the spoke.
-func (p *hcpProxy) spokeHTTPClient(ctx context.Context, username string, groups []string, spokeName string) (*http.Client, error) {
+func (p *hcpProxy) spokeHTTPClient(
+	ctx context.Context, username string, groups []string, spokeName string,
+) (*http.Client, error) {
 	c, err := p.buildHTTPClient(ctx, 30*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("%s%w", errMsgFailedSpokeClient, err)
 	}
-	if shouldImpersonateCallerOnSpoke(spokeName) {
+	if p.shouldImpersonateCallerOnSpoke(ctx, spokeName) {
 		c.Transport = &impersonatingTransport{
 			wrapped:  c.Transport,
 			username: username,
@@ -1515,8 +1523,19 @@ func (p *hcpProxy) spokeHTTPClient(ctx context.Context, username string, groups 
 	return c, nil
 }
 
-func shouldImpersonateCallerOnSpoke(spokeName string) bool {
-	return spokeName == util.LocalClusterName
+// shouldImpersonateCallerOnSpoke is true for the hub's self-managed cluster.
+// That cluster is usually named local-cluster, but MCE allows a rename as long as
+// the ManagedCluster keeps the local-cluster=true label. Remote hosting clusters
+// must not receive Impersonate-* (see spokeHTTPClient).
+func (p *hcpProxy) shouldImpersonateCallerOnSpoke(ctx context.Context, spokeName string) bool {
+	if spokeName == util.LocalClusterName {
+		return true
+	}
+	mc := &clusterv1.ManagedCluster{}
+	if err := p.hubClient.Get(ctx, types.NamespacedName{Name: spokeName}, mc); err != nil {
+		return false
+	}
+	return mc.Labels[localClusterLabel] == localClusterLabelValue
 }
 
 // impersonatingTransport injects Impersonate-User/Group headers on every request.

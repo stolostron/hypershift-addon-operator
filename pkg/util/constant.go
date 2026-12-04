@@ -117,8 +117,12 @@ const (
 
 // HubManagerClusterProxyUser is the spoke User name cluster-proxy uses when a hub
 // ServiceAccount token is hub-TokenReviewed for a remote managed cluster.
-func HubManagerClusterProxyUser() string {
-	return "cluster:hub:system:serviceaccount:" + HubManagerServiceAccountNamespace + ":" + HubManagerServiceAccountName
+// hubNamespace is the MultiClusterEngine target namespace (defaults to multicluster-engine).
+func HubManagerClusterProxyUser(hubNamespace string) string {
+	if hubNamespace == "" {
+		hubNamespace = HubManagerServiceAccountNamespace
+	}
+	return "cluster:hub:system:serviceaccount:" + hubNamespace + ":" + HubManagerServiceAccountName
 }
 
 // GenerateClientConfigFromSecret generate a client config from a given secret

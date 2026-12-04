@@ -28,12 +28,13 @@ var (
 
 // AddonStatusController reconciles Hypershift addon status
 type AddonStatusController struct {
-	spokeClient      client.Client
-	hubClient        client.Client
-	log              logr.Logger
-	addonNsn         types.NamespacedName
-	clusterName      string
-	localClusterName string
+	spokeClient         client.Client
+	hubClient           client.Client
+	log                 logr.Logger
+	addonNsn            types.NamespacedName
+	clusterName         string
+	localClusterName    string
+	hubManagerNamespace string
 }
 
 // AddonStatusPredicateFunctions defines which Deployment this controller should watch

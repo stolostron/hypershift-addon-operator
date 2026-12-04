@@ -3053,7 +3053,7 @@ func Test_spokeHTTPClient_WhenRemoteSpoke_ItShouldNotImpersonateCaller(t *testin
 	defer spokeSrv.Close()
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
 	c, err := p.spokeHTTPClient(context.Background(), "alice", []string{"devs"}, "yikim-hosting")
-	require.NoError(t, err)
+	require.NoError(t, err, "spokeHTTPClient should build a client for a remote spoke")
 	_, isImpersonating := c.Transport.(*impersonatingTransport)
 	assert.False(t, isImpersonating,
 		"Impersonate-* on a remote spoke makes cluster-proxy forward the hub token, which returns 401")
@@ -3066,16 +3066,31 @@ func Test_spokeHTTPClient_WhenLocalCluster_ItShouldImpersonateCaller(t *testing.
 	defer spokeSrv.Close()
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
 	c, err := p.spokeHTTPClient(context.Background(), "alice", []string{"devs"}, "local-cluster")
-	require.NoError(t, err)
+	require.NoError(t, err, "spokeHTTPClient should build a client for local-cluster")
 	it, ok := c.Transport.(*impersonatingTransport)
 	require.True(t, ok, "local-cluster still uses Impersonate-* because the hub token is valid there")
-	assert.Equal(t, "alice", it.username)
-	assert.Equal(t, []string{"devs"}, it.groups)
+	assert.Equal(t, "alice", it.username, "impersonated username must match the caller")
+	assert.Equal(t, []string{"devs"}, it.groups, "impersonated groups must match the caller")
 }
 
 func Test_shouldImpersonateCallerOnSpoke_WhenLocalCluster_ItShouldBeTrue(t *testing.T) {
-	assert.True(t, shouldImpersonateCallerOnSpoke("local-cluster"))
-	assert.False(t, shouldImpersonateCallerOnSpoke("yikim-hosting"))
+	p := newTestProxy(t)
+	assert.True(t, p.shouldImpersonateCallerOnSpoke(context.Background(), "local-cluster"),
+		"the default self-managed name must impersonate")
+	assert.False(t, p.shouldImpersonateCallerOnSpoke(context.Background(), "yikim-hosting"),
+		"a remote hosting cluster must not impersonate")
+}
+
+func Test_shouldImpersonateCallerOnSpoke_WhenRenamedSelfManagedCluster_ItShouldBeTrue(t *testing.T) {
+	mc := &clusterv1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "hub-a",
+			Labels: map[string]string{localClusterLabel: localClusterLabelValue},
+		},
+	}
+	p := newTestProxy(t, mc)
+	assert.True(t, p.shouldImpersonateCallerOnSpoke(context.Background(), "hub-a"),
+		"a renamed hub with local-cluster=true must impersonate")
 }
 
 func Test_spokeURL_WhenClusterProxyURLEmpty_ItShouldUseDefault(t *testing.T) {
