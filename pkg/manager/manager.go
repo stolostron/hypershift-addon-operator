@@ -215,18 +215,24 @@ func NewManagerCommand(componentName string, log logr.Logger) *cobra.Command {
 	return cmd
 }
 
+type watchListFeatureGate interface {
+	Set(clientfeatures.Feature, bool) error
+}
+
+// watchListFeatureGates and watchListSetenv are overridden in unit tests.
+var watchListFeatureGates = func() any { return clientfeatures.FeatureGates() }
+var watchListSetenv = os.Setenv
+
 // disableWatchListClient turns off the WatchListClient feature gate (ACM-36014).
 // The default Beta gate in client-go v0.35+ breaks informer cache sync on CRDs.
 func disableWatchListClient() error {
-	if fg, ok := clientfeatures.FeatureGates().(interface {
-		Set(clientfeatures.Feature, bool) error
-	}); ok {
+	if fg, ok := watchListFeatureGates().(watchListFeatureGate); ok {
 		if err := fg.Set(clientfeatures.WatchListClient, false); err != nil {
 			return fmt.Errorf("disable WatchListClient feature gate: %w", err)
 		}
 		return nil
 	}
-	if err := os.Setenv("KUBE_FEATURE_WatchListClient", "false"); err != nil {
+	if err := watchListSetenv("KUBE_FEATURE_WatchListClient", "false"); err != nil {
 		return fmt.Errorf("set KUBE_FEATURE_WatchListClient env var: %w", err)
 	}
 	return nil
