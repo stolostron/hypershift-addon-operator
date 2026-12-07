@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientfeatures "k8s.io/client-go/features"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -99,6 +100,10 @@ type override struct {
 func NewManagerCommand(componentName string, log logr.Logger) *cobra.Command {
 	var withOverride bool
 	runController := func(ctx context.Context, controllerContext *controllercmd.ControllerContext) error {
+		if err := disableWatchListClient(); err != nil {
+			return err
+		}
+
 		mgr, err := addonmanager.New(controllerContext.KubeConfig)
 		if err != nil {
 			return err
@@ -208,6 +213,23 @@ func NewManagerCommand(componentName string, log logr.Logger) *cobra.Command {
 	flags.BoolVar(&withOverride, "with-image-override", false, "Use image from override configmap")
 
 	return cmd
+}
+
+// disableWatchListClient turns off the WatchListClient feature gate (ACM-36014).
+// The default Beta gate in client-go v0.35+ breaks informer cache sync on CRDs.
+func disableWatchListClient() error {
+	if fg, ok := clientfeatures.FeatureGates().(interface {
+		Set(clientfeatures.Feature, bool) error
+	}); ok {
+		if err := fg.Set(clientfeatures.WatchListClient, false); err != nil {
+			return fmt.Errorf("disable WatchListClient feature gate: %w", err)
+		}
+		return nil
+	}
+	if err := os.Setenv("KUBE_FEATURE_WatchListClient", "false"); err != nil {
+		return fmt.Errorf("set KUBE_FEATURE_WatchListClient env var: %w", err)
+	}
+	return nil
 }
 
 func getAgentAddon(componentName string, o *override, controllerContext *controllercmd.ControllerContext, addonClient addonv1alpha1client.Interface) (frameworkagent.AgentAddon, error) {
