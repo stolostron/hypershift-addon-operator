@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientfeatures "k8s.io/client-go/features"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
@@ -139,6 +140,23 @@ func (o *AgentOptions) AddFlags(cmd *cobra.Command) {
 
 func (o *AgentOptions) runControllerManager(ctx context.Context) error {
 	log := o.Log.WithName("controller-manager-setup")
+
+	// Disable WatchListClient (ACM-36014): client-go v0.35+ defaults this Beta gate
+	// to true, which requires a k8s.io/initial-events-end BOOKMARK before informer
+	// caches sync. That bookmark never arrives for CRDs like HostedCluster on some
+	// OCP/K8s versions, so discovery-agent (and other HC watchers) time out and the
+	// addon agent crash-loops. Fall back to List+Watch.
+	if fg, ok := clientfeatures.FeatureGates().(interface {
+		Set(clientfeatures.Feature, bool) error
+	}); ok {
+		if err := fg.Set(clientfeatures.WatchListClient, false); err != nil {
+			metrics.AddonAgentFailedToStartBool.Set(1)
+			return fmt.Errorf("disable WatchListClient feature gate: %w", err)
+		}
+	} else if err := os.Setenv("KUBE_FEATURE_WatchListClient", "false"); err != nil {
+		metrics.AddonAgentFailedToStartBool.Set(1)
+		return fmt.Errorf("set KUBE_FEATURE_WatchListClient env var: %w", err)
+	}
 
 	flag.Parse()
 
