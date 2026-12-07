@@ -143,16 +143,9 @@ func (o *AgentOptions) runControllerManager(ctx context.Context) error {
 	// caches sync. That bookmark never arrives for CRDs like HostedCluster on some
 	// OCP/K8s versions, so discovery-agent (and other HC watchers) time out and the
 	// addon agent crash-loops. Fall back to List+Watch.
-	if fg, ok := clientfeatures.FeatureGates().(interface {
-		Set(clientfeatures.Feature, bool) error
-	}); ok {
-		if err := fg.Set(clientfeatures.WatchListClient, false); err != nil {
-			metrics.AddonAgentFailedToStartBool.Set(1)
-			return fmt.Errorf("disable WatchListClient feature gate: %w", err)
-		}
-	} else if err := os.Setenv("KUBE_FEATURE_WatchListClient", "false"); err != nil {
+	if err := disableWatchListClient(); err != nil {
 		metrics.AddonAgentFailedToStartBool.Set(1)
-		return fmt.Errorf("set KUBE_FEATURE_WatchListClient env var: %w", err)
+		return err
 	}
 
 	flag.Parse()
@@ -1375,4 +1368,27 @@ func getServingCert(hc *hyperv1beta1.HostedCluster) string {
 	}
 
 	return ""
+}
+
+type watchListFeatureGate interface {
+	Set(clientfeatures.Feature, bool) error
+}
+
+// watchListFeatureGates and watchListSetenv are overridden in unit tests.
+var watchListFeatureGates = func() any { return clientfeatures.FeatureGates() }
+var watchListSetenv = os.Setenv
+
+// disableWatchListClient turns off the WatchListClient feature gate (ACM-36014).
+// The default Beta gate in client-go v0.35+ breaks informer cache sync on CRDs.
+func disableWatchListClient() error {
+	if fg, ok := watchListFeatureGates().(watchListFeatureGate); ok {
+		if err := fg.Set(clientfeatures.WatchListClient, false); err != nil {
+			return fmt.Errorf("disable WatchListClient feature gate: %w", err)
+		}
+		return nil
+	}
+	if err := watchListSetenv("KUBE_FEATURE_WatchListClient", "false"); err != nil {
+		return fmt.Errorf("set KUBE_FEATURE_WatchListClient env var: %w", err)
+	}
+	return nil
 }
