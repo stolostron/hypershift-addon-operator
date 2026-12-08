@@ -497,7 +497,11 @@ func Test_handleDiscovery_WhenVersionPath_ItShouldReturnAPIResourceList(t *testi
 	assert.Contains(t, verbs, "deletecollection")
 	second := resources[1].(map[string]interface{})
 	assert.Equal(t, hcpProxyResource+"/resources", second["name"])
+	assert.Equal(t, "", second["singularName"],
+		"resources subresource discovery entry must include an empty singularName")
 	third := resources[2].(map[string]interface{})
+	assert.Equal(t, "", third["singularName"],
+		"finalizers subresource discovery entry must include an empty singularName")
 	assert.Equal(t, hcpProxyResource+"/"+finalizersSubresource, third["name"],
 		"discovery should advertise the finalizers subresource")
 	assert.Equal(t, []interface{}{"patch"}, third["verbs"],
@@ -505,11 +509,13 @@ func Test_handleDiscovery_WhenVersionPath_ItShouldReturnAPIResourceList(t *testi
 	fourth := resources[3].(map[string]interface{})
 	assert.Equal(t, "version", fourth["name"])
 	assert.True(t, fourth["namespaced"].(bool))
+	assert.Equal(t, "", fourth["singularName"])
 	assert.Equal(t, "VersionInfo", fourth["kind"])
 	assert.Equal(t, []interface{}{"get"}, fourth["verbs"])
 	fifth := resources[4].(map[string]interface{})
 	assert.Equal(t, hcpProxyResource+"/"+validateSubresource, fifth["name"],
 		"discovery should advertise the validate subresource")
+	assert.Equal(t, "", fifth["singularName"])
 	assert.Equal(t, []interface{}{"get"}, fifth["verbs"],
 		"validate subresource should only support get")
 }
