@@ -528,31 +528,35 @@ func (p *hcpProxy) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 			{
 				// Alias subresource: same as GET|PUT /{name} but with an explicit /resources suffix.
 				// Both paths return/accept the full ResourceBundle (HostedCluster + NodePools).
-				"name":       hcpProxyResource + "/resources",
-				"namespaced": true,
-				"kind":       "ResourceBundle",
-				"verbs":      []string{"get", "update"},
+				"name":         hcpProxyResource + "/resources",
+				"singularName": "",
+				"namespaced":   true,
+				"kind":         "ResourceBundle",
+				"verbs":        []string{"get", "update"},
 			},
 			{
-				"name":       hcpProxyResource + "/" + finalizersSubresource,
-				"namespaced": true,
-				"kind":       "HostedCluster",
-				"verbs":      []string{"patch"},
+				"name":         hcpProxyResource + "/" + finalizersSubresource,
+				"singularName": "",
+				"namespaced":   true,
+				"kind":         "HostedCluster",
+				"verbs":        []string{"patch"},
 			},
 			{
-				"name":       "version",
-				"namespaced": true,
-				"kind":       "VersionInfo",
-				"verbs":      []string{"get"},
+				"name":         "version",
+				"singularName": "",
+				"namespaced":   true,
+				"kind":         "VersionInfo",
+				"verbs":        []string{"get"},
 			},
 			{
 				// Pre-create validation: duplicate HostedCluster name + NodePool
 				// CPU architecture, run against the hosting cluster before apply.
 				// GET only — read-only, no resources are applied.
-				"name":       hcpProxyResource + "/" + validateSubresource,
-				"namespaced": true,
-				"kind":       "HostedCluster",
-				"verbs":      []string{"get"},
+				"name":         hcpProxyResource + "/" + validateSubresource,
+				"singularName": "",
+				"namespaced":   true,
+				"kind":         "HostedCluster",
+				"verbs":        []string{"get"},
 			},
 		},
 	}
