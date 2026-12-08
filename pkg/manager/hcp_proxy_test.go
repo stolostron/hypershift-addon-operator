@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1831,4 +1832,73 @@ func newTestProxyWithSpokeURL(t *testing.T, spokeServerURL string, objs ...runti
 	require.NoError(t, err)
 	p.clusterProxyURL = spokeServerURL
 	return p
+}
+
+func Test_statusCodeInt32_WhenInRange_ItShouldReturnSameCode(t *testing.T) {
+	assert.Equal(t, int32(http.StatusBadGateway), statusCodeInt32(http.StatusBadGateway))
+	assert.Equal(t, int32(http.StatusOK), statusCodeInt32(http.StatusOK))
+}
+
+func Test_statusCodeInt32_WhenOutOfRange_ItShouldReturnInternalServerError(t *testing.T) {
+	assert.Equal(t, int32(http.StatusInternalServerError), statusCodeInt32(math.MaxInt32+1))
+	assert.Equal(t, int32(http.StatusInternalServerError), statusCodeInt32(math.MinInt32-1))
+}
+
+func Test_isLoopbackHost(t *testing.T) {
+	assert.True(t, isLoopbackHost("localhost"))
+	assert.True(t, isLoopbackHost("127.0.0.1"))
+	assert.True(t, isLoopbackHost("::1"))
+	assert.False(t, isLoopbackHost(""))
+	assert.False(t, isLoopbackHost("cluster-proxy-addon-user.multicluster-engine.svc"))
+	assert.False(t, isLoopbackHost("example.com"))
+}
+
+func Test_clusterProxyDialHost(t *testing.T) {
+	t.Setenv("CLUSTER_PROXY_URL", "")
+	assert.Equal(t, "127.0.0.1", clusterProxyDialHost("https://127.0.0.1:8443"))
+	assert.Equal(t, "proxy.example.com", clusterProxyDialHost("https://proxy.example.com:9092"))
+	assert.Equal(t, "", clusterProxyDialHost(""))
+	assert.Equal(t, "", clusterProxyDialHost("://bad"))
+
+	t.Setenv("CLUSTER_PROXY_URL", "https://env-proxy.example:9443")
+	assert.Equal(t, "env-proxy.example", clusterProxyDialHost(""))
+}
+
+func Test_applyClusterProxyTLSOverrides(t *testing.T) {
+	t.Run("explicit ServerName env wins", func(t *testing.T) {
+		t.Setenv("CLUSTER_PROXY_TLS_SERVER_NAME", "custom.svc")
+		t.Setenv("CLUSTER_PROXY_INSECURE", "true")
+		cfg := &tls.Config{}
+		applyClusterProxyTLSOverrides(cfg, "multicluster-engine", "https://127.0.0.1:8443")
+		assert.Equal(t, "custom.svc", cfg.ServerName)
+		assert.False(t, cfg.InsecureSkipVerify)
+	})
+
+	t.Run("CLUSTER_PROXY_INSECURE on loopback sets in-cluster ServerName", func(t *testing.T) {
+		t.Setenv("CLUSTER_PROXY_TLS_SERVER_NAME", "")
+		t.Setenv("CLUSTER_PROXY_INSECURE", "true")
+		t.Setenv("CLUSTER_PROXY_URL", "")
+		cfg := &tls.Config{}
+		applyClusterProxyTLSOverrides(cfg, "multicluster-engine", "https://127.0.0.1:8443")
+		assert.Equal(t, "cluster-proxy-addon-user.multicluster-engine.svc", cfg.ServerName)
+		assert.False(t, cfg.InsecureSkipVerify)
+	})
+
+	t.Run("non-loopback dial host sets ServerName", func(t *testing.T) {
+		t.Setenv("CLUSTER_PROXY_TLS_SERVER_NAME", "")
+		t.Setenv("CLUSTER_PROXY_INSECURE", "")
+		cfg := &tls.Config{}
+		applyClusterProxyTLSOverrides(cfg, "multicluster-engine", "https://cluster-proxy.example:9092")
+		assert.Equal(t, "cluster-proxy.example", cfg.ServerName)
+		assert.False(t, cfg.InsecureSkipVerify)
+	})
+
+	t.Run("CLUSTER_PROXY_INSECURE with non-loopback still sets dial-host ServerName", func(t *testing.T) {
+		t.Setenv("CLUSTER_PROXY_TLS_SERVER_NAME", "")
+		t.Setenv("CLUSTER_PROXY_INSECURE", "true")
+		cfg := &tls.Config{}
+		applyClusterProxyTLSOverrides(cfg, "multicluster-engine", "https://cluster-proxy.example:9092")
+		assert.Equal(t, "cluster-proxy.example", cfg.ServerName)
+		assert.False(t, cfg.InsecureSkipVerify)
+	})
 }

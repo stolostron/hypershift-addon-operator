@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -826,6 +827,58 @@ func hsNamedAPIPath(ns, resource, name string) (string, error) {
 	return base + "/" + name, nil
 }
 
+// clusterProxyDialHost returns the hostname used when dialing cluster-proxy (override URL or config).
+func clusterProxyDialHost(clusterProxyURL string) string {
+	for _, raw := range []string{clusterProxyURL, os.Getenv("CLUSTER_PROXY_URL")} {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if host := u.Hostname(); host != "" {
+			return host
+		}
+	}
+	return ""
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+// applyClusterProxyTLSOverrides applies local-dev TLS adjustments.
+//
+// CLUSTER_PROXY_INSECURE (local port-forward): dial target is loopback while the serving
+// cert lists in-cluster DNS SANs; set ServerName so chain verification still runs.
+func applyClusterProxyTLSOverrides(tlsCfg *tls.Config, operatorNamespace, clusterProxyURL string) {
+	dialHost := clusterProxyDialHost(clusterProxyURL)
+
+	if sn := os.Getenv("CLUSTER_PROXY_TLS_SERVER_NAME"); sn != "" {
+		tlsCfg.ServerName = sn
+		return
+	}
+
+	if os.Getenv("CLUSTER_PROXY_INSECURE") == "true" && isLoopbackHost(dialHost) {
+		tlsCfg.ServerName = clusterProxyServiceName + "." + clusterProxyNamespace(operatorNamespace) + ".svc"
+		return
+	}
+
+	if dialHost != "" && !isLoopbackHost(dialHost) {
+		tlsCfg.ServerName = dialHost
+	}
+}
+
 // buildHTTPClient builds an *http.Client using the hub rest.Config for mTLS/auth
 // and the cluster TLS profile for MinVersion + CipherSuites. This is the canonical
 // way to build outbound HTTP clients so no TLS version is hardcoded.
@@ -840,12 +893,7 @@ func (p *hcpProxy) buildHTTPClient(timeout time.Duration) (*http.Client, error) 
 	tlsConfigFn, _ := tlspkg.NewTLSConfigFromProfile(p.profileSpec)
 	tlsConfigFn(tlsCfg)
 
-	// Local dev override: when cluster-proxy is reached via kubectl port-forward the
-	// server cert SAN won't match "localhost", so allow skipping TLS verification.
-	// Set CLUSTER_PROXY_INSECURE=true only in development — never in production.
-	if os.Getenv("CLUSTER_PROXY_INSECURE") == "true" {
-		tlsCfg.InsecureSkipVerify = true //nolint:gosec
-	}
+	applyClusterProxyTLSOverrides(tlsCfg, p.operatorNamespace, p.clusterProxyURL)
 
 	base := &http.Transport{
 		TLSClientConfig: tlsCfg,
@@ -1312,6 +1360,14 @@ func (p *hcpProxy) fetchNodePoolsForHC(
 	return out
 }
 
+// statusCodeInt32 converts an HTTP status code to int32 without integer overflow.
+func statusCodeInt32(code int) int32 {
+	if code < math.MinInt32 || code > math.MaxInt32 {
+		return int32(http.StatusInternalServerError)
+	}
+	return int32(code)
+}
+
 // writeJSONError marshals a Kubernetes Status body before committing the HTTP
 // status so a marshal failure cannot leave a truncated response. Callers that
 // have an hcpProxy should use (*hcpProxy).writeJSONError so encode/write
@@ -1325,7 +1381,7 @@ func writeJSONError(w http.ResponseWriter, msg string, code int) error {
 		Status:  metav1.StatusFailure,
 		Message: msg,
 		Reason:  statusReasonForCode(code),
-		Code:    int32(code),
+		Code:    statusCodeInt32(code),
 	}
 	body, err := json.Marshal(status)
 	w.Header().Set(headerContentType, contentTypeJSON)
