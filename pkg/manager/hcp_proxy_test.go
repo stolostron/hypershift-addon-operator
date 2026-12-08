@@ -22,6 +22,7 @@ import (
 	"github.com/go-logr/zapr"
 	tlspkg "github.com/openshift/controller-runtime-common/pkg/tls"
 	hypershiftv1beta1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
+	libgocrypto "github.com/openshift/library-go/pkg/crypto"
 	mcev1 "github.com/stolostron/backplane-operator/api/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
@@ -1899,6 +1901,101 @@ func Test_applyClusterProxyTLSOverrides(t *testing.T) {
 		cfg := &tls.Config{}
 		applyClusterProxyTLSOverrides(cfg, "multicluster-engine", "https://cluster-proxy.example:9092")
 		assert.Equal(t, "cluster-proxy.example", cfg.ServerName)
+		// Kind e2e / product trust comes from service-CA PEM (applyServiceCAPEMToTLSConfig),
+		// not InsecureSkipVerify — this flag only rewrites ServerName for loopback dials.
 		assert.False(t, cfg.InsecureSkipVerify)
 	})
+}
+
+func testCAAndServerCert(t *testing.T, hostnames ...string) (caPEM []byte, serverCert tls.Certificate) {
+	t.Helper()
+	const lifetime = 24 * time.Hour
+	caConfig, err := libgocrypto.MakeSelfSignedCAConfigForDuration("test-service-ca", lifetime)
+	require.NoError(t, err, "libgocrypto test CA config (repo TLS compliance)")
+	ca := &libgocrypto.CA{Config: caConfig, SerialGenerator: &libgocrypto.RandomSerialGenerator{}}
+	caPEM, _, err = caConfig.GetPEMBytes()
+	require.NoError(t, err, "encode test CA PEM")
+
+	serverConfig, err := ca.MakeServerCert(sets.New[string](hostnames...), lifetime)
+	require.NoError(t, err, "issue test server cert from CA")
+	certPEM, keyPEM, err := serverConfig.GetPEMBytes()
+	require.NoError(t, err, "encode test server cert PEM")
+	serverCert, err = tls.X509KeyPair(certPEM, keyPEM)
+	require.NoError(t, err, "load test server TLS certificate")
+	return caPEM, serverCert
+}
+
+func Test_applyServiceCAPEMToTLSConfig_WhenPEMPresent_ItShouldAppendToRootCAs(t *testing.T) {
+	serviceCAPEM, tlsCert := testCAAndServerCert(t, "127.0.0.1", "cluster-proxy-addon-user.multicluster-engine.svc")
+
+	tlsCfg := &tls.Config{}
+	require.NoError(t, applyServiceCAPEMToTLSConfig(tlsCfg, serviceCAPEM),
+		"applyServiceCAPEMToTLSConfig should accept valid service CA PEM")
+	require.NotNil(t, tlsCfg.RootCAs, "RootCAs pool should be allocated after applying service CA")
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	client := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: tlsCfg.Clone()},
+		Timeout:   5 * time.Second,
+	}
+	resp, err := client.Get(srv.URL)
+	require.NoError(t, err, "TLS client with service CA in RootCAs should complete handshake")
+	require.NoError(t, resp.Body.Close(), "close response body")
+	assert.Equal(t, http.StatusOK, resp.StatusCode,
+		"client with appended service CA should verify server signed by that CA")
+}
+
+func Test_buildHTTPClient_WhenServiceCAPEMSet_ItShouldVerifyClusterProxyStyleServer(t *testing.T) {
+	serviceCAPEM, tlsCert := testCAAndServerCert(t, "127.0.0.1")
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	hubCAPEM, hubTLSCert := testCAAndServerCert(t, "127.0.0.1")
+	hubSrv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	hubSrv.TLS = &tls.Config{Certificates: []tls.Certificate{hubTLSCert}, MinVersion: tls.VersionTLS12}
+	hubSrv.StartTLS()
+	t.Cleanup(hubSrv.Close)
+
+	p := newTestProxy(t)
+	p.hubConfig = &rest.Config{
+		Host:            hubSrv.URL,
+		TLSClientConfig: rest.TLSClientConfig{CAData: hubCAPEM},
+	}
+	p.serviceCAPEM = serviceCAPEM
+	t.Setenv("CLUSTER_PROXY_INSECURE", "")
+	client, err := p.buildHTTPClient(5 * time.Second)
+	require.NoError(t, err, "buildHTTPClient with hub CA and service CA PEM")
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	require.NoError(t, err, "build cluster-proxy-style GET request")
+	resp, err := client.Transport.RoundTrip(req)
+	require.NoError(t, err, "buildHTTPClient transport should verify cluster-proxy-style cert using service CA PEM")
+	require.NoError(t, resp.Body.Close(), "close response body")
+	assert.Equal(t, http.StatusOK, resp.StatusCode,
+		"RoundTrip should succeed when service CA trusts cluster-proxy serving cert")
+}
+
+func Test_loadOpenShiftServiceCAPEM_WhenNamespaceCMPresent_ItShouldReturnPEM(t *testing.T) {
+	serviceCAPEM, _ := testCAAndServerCert(t, "cluster-proxy-addon-user.multicluster-engine.svc")
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      openShiftNamespaceServiceCAConfig,
+			Namespace: "multicluster-engine",
+		},
+		Data: map[string]string{openShiftServiceCADataKey: string(serviceCAPEM)},
+	}
+	p := newTestProxy(t, cm)
+	got := loadOpenShiftServiceCAPEM(context.Background(), p.hubClient, p.operatorNamespace, p.log)
+	assert.Equal(t, serviceCAPEM, got, "should load PEM from namespace-injected openshift-service-ca.crt")
 }

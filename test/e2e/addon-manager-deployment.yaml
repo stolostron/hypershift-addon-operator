@@ -41,6 +41,16 @@ rules:
   - apiGroups: ["config.openshift.io"]
     resources: ["apiservers"]
     verbs: ["get", "list", "watch"]
+  # cluster-proxy serving certs are signed by OpenShift service-ca (ACM-51997).
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames:
+      - openshift-service-ca.crt
+      - service-ca.crt
+      - service-ca
+      - service-ca-root-ca
+      - service-ca-bundle
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["users", "groups", "serviceaccounts"]
     verbs: ["impersonate"]
@@ -158,9 +168,6 @@ spec:
             # POD_NAMESPACE; kind e2e overrides the Service DNS.
             - name: CLUSTER_PROXY_URL
               value: "https://cluster-proxy-addon-user.open-cluster-management-addon.svc:9092"
-            # Skip TLS verify for the self-signed user-server serving cert.
-            - name: CLUSTER_PROXY_INSECURE
-              value: "true"
             # kind has no clusterview API — skip hub permission check.
             - name: SKIP_HUB_PERMISSION_CHECK
               value: "true"

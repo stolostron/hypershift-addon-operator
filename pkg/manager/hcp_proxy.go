@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,13 @@ const (
 	// cluster-proxy: operator pod namespace (POD_NAMESPACE / backplane-operator).
 	clusterProxyServiceName = "cluster-proxy-addon-user"
 	clusterProxyServicePort = 9092
+
+	// OpenShift namespace-injected bundle (primary) and cluster-wide CMs (fallback).
+	openShiftServiceCANamespace       = "openshift-config-managed"
+	openShiftNamespaceServiceCAConfig = "openshift-service-ca.crt"
+	openShiftServiceCADataKey         = "service-ca.crt"
+	// Caps ConfigMap reads for service CA so HCP proxy startup and client build do not hang.
+	serviceCALoadTimeout = 15 * time.Second
 
 	// Mount path for the Secret created by service-ca-operator (OpenShift only).
 	hcpProxyTLSDir = "/etc/hcp-proxy/tls"
@@ -118,6 +126,7 @@ type hcpProxy struct {
 	hubDynClient      dynamic.Interface // operator-identity client for permission probe; cached at startup
 	operatorNamespace string
 	clusterProxyURL   string                  // resolved at startup; overridable in tests
+	serviceCAPEM      []byte                  // OpenShift service-ca root; empty on non-OCP or when RBAC/CM missing
 	profileSpec       configv1.TLSProfileSpec // cluster TLS profile applied to server + outbound clients
 	log               logr.Logger
 }
@@ -134,6 +143,11 @@ func StartHCPProxy(
 
 	clusterProxyURL := resolveClusterProxyURL(ctx, hubClient, operatorNamespace, log)
 
+	// Startup snapshot; buildHTTPClient re-reads ConfigMaps per outbound request.
+	loadCtx, loadCancel := context.WithTimeout(ctx, serviceCALoadTimeout)
+	serviceCAPEM := loadOpenShiftServiceCAPEM(loadCtx, hubClient, operatorNamespace, log)
+	loadCancel()
+
 	hubDynClient, err := dynamic.NewForConfig(hubConfig)
 	if err != nil {
 		return fmt.Errorf("failed to create hub dynamic client: %w", err)
@@ -145,6 +159,7 @@ func StartHCPProxy(
 		hubDynClient:      hubDynClient,
 		operatorNamespace: operatorNamespace,
 		clusterProxyURL:   clusterProxyURL,
+		serviceCAPEM:      serviceCAPEM,
 		profileSpec:       profileSpec,
 		log:               log,
 	}
@@ -827,6 +842,118 @@ func hsNamedAPIPath(ns, resource, name string) (string, error) {
 	return base + "/" + name, nil
 }
 
+var openshiftGlobalServiceCAConfigMaps = []string{
+	"service-ca.crt",
+	"service-ca",
+	"service-ca-root-ca",
+	"service-ca-bundle",
+}
+
+// Data keys used across OpenShift service-CA ConfigMaps (4.16+ service-ca operator).
+var openShiftServiceCADataKeys = []string{
+	openShiftServiceCADataKey,
+	"ca-bundle.crt",
+	"service-ca-bundle.pem",
+}
+
+func serviceCAPEMFromConfigMap(cm *corev1.ConfigMap) []byte {
+	for _, key := range openShiftServiceCADataKeys {
+		if pem := []byte(cm.Data[key]); len(pem) > 0 {
+			return pem
+		}
+	}
+	return nil
+}
+
+// loadOpenShiftServiceCAPEM reads the cluster service signing CA for outbound cluster-proxy TLS.
+// Primary: namespace-injected openshift-service-ca.crt in the operator namespace.
+// Fallback: openshift-config-managed service-ca ConfigMaps (non-OCP / missing injection).
+// Missing ConfigMaps on non-OCP clusters (e.g. kind) are non-fatal and return nil PEM.
+func loadOpenShiftServiceCAPEM(
+	ctx context.Context,
+	hubClient client.Client,
+	operatorNamespace string,
+	log logr.Logger,
+) []byte {
+	if operatorNamespace != "" {
+		cm := &corev1.ConfigMap{}
+		err := hubClient.Get(ctx, types.NamespacedName{
+			Namespace: operatorNamespace,
+			Name:      openShiftNamespaceServiceCAConfig,
+		}, cm)
+		if err != nil {
+			if !apierrors.IsNotFound(err) {
+				log.Error(err, "failed to read operator namespace service CA ConfigMap; trying fallbacks",
+					"configMap", openShiftNamespaceServiceCAConfig, "namespace", operatorNamespace)
+			}
+		} else if pem := serviceCAPEMFromConfigMap(cm); len(pem) > 0 {
+			log.Info("loaded OpenShift service CA for cluster-proxy TLS client",
+				"configMap", openShiftNamespaceServiceCAConfig, "namespace", operatorNamespace)
+			return pem
+		}
+	}
+
+	for _, name := range openshiftGlobalServiceCAConfigMaps {
+		cm := &corev1.ConfigMap{}
+		err := hubClient.Get(ctx, types.NamespacedName{
+			Namespace: openShiftServiceCANamespace,
+			Name:      name,
+		}, cm)
+		if err != nil {
+			if !apierrors.IsNotFound(err) {
+				log.Error(err, "failed to read global service CA ConfigMap",
+					"configMap", name, "namespace", openShiftServiceCANamespace)
+			}
+			continue
+		}
+		if pem := serviceCAPEMFromConfigMap(cm); len(pem) > 0 {
+			log.Info("loaded OpenShift service CA for cluster-proxy TLS client",
+				"configMap", name, "namespace", openShiftServiceCANamespace)
+			return pem
+		}
+	}
+	log.V(1).Info("OpenShift service CA ConfigMap not found; cluster-proxy client uses hub REST CA only")
+	return nil
+}
+
+// refreshServiceCAPEM reloads the OpenShift service CA and updates the cached PEM on success.
+// When the reload finds no bundle, the last successful PEM is kept.
+func (p *hcpProxy) refreshServiceCAPEM(ctx context.Context) []byte {
+	if p.hubClient == nil {
+		return p.serviceCAPEM
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, serviceCALoadTimeout)
+	defer cancel()
+	pem := loadOpenShiftServiceCAPEM(loadCtx, p.hubClient, p.operatorNamespace, p.log)
+	if len(pem) == 0 {
+		return p.serviceCAPEM
+	}
+	p.serviceCAPEM = append([]byte(nil), pem...)
+	return p.serviceCAPEM
+}
+
+// applyServiceCAPEMToTLSConfig appends the OpenShift service-ca to RootCAs so HTTPS to
+// cluster-proxy-addon-user (service-ca serving cert) verifies on hub clusters.
+func applyServiceCAPEMToTLSConfig(tlsCfg *tls.Config, serviceCAPEM []byte) error {
+	if len(serviceCAPEM) == 0 || tlsCfg.InsecureSkipVerify {
+		return nil
+	}
+	if tlsCfg.RootCAs == nil {
+		pool, err := x509.SystemCertPool()
+		if err != nil {
+			return fmt.Errorf("load system cert pool for cluster-proxy TLS: %w", err)
+		}
+		if pool == nil {
+			return errors.New("system cert pool unavailable for cluster-proxy TLS")
+		}
+		tlsCfg.RootCAs = pool
+	}
+	if !tlsCfg.RootCAs.AppendCertsFromPEM(serviceCAPEM) {
+		return errors.New("failed to parse OpenShift service CA PEM")
+	}
+	return nil
+}
+
 // clusterProxyDialHost returns the hostname used when dialing cluster-proxy (override URL or config).
 func clusterProxyDialHost(clusterProxyURL string) string {
 	for _, raw := range []string{clusterProxyURL, os.Getenv("CLUSTER_PROXY_URL")} {
@@ -861,6 +988,7 @@ func isLoopbackHost(host string) bool {
 //
 // CLUSTER_PROXY_INSECURE (local port-forward): dial target is loopback while the serving
 // cert lists in-cluster DNS SANs; set ServerName so chain verification still runs.
+// Kind e2e seeds the user-server serving cert into openshift-service-ca.crt (install_cluster_proxy.sh).
 func applyClusterProxyTLSOverrides(tlsCfg *tls.Config, operatorNamespace, clusterProxyURL string) {
 	dialHost := clusterProxyDialHost(clusterProxyURL)
 
@@ -892,6 +1020,11 @@ func (p *hcpProxy) buildHTTPClient(timeout time.Duration) (*http.Client, error) 
 	// No version is hardcoded here — settings come from apiservers.config.openshift.io/cluster.
 	tlsConfigFn, _ := tlspkg.NewTLSConfigFromProfile(p.profileSpec)
 	tlsConfigFn(tlsCfg)
+
+	serviceCAPEM := p.refreshServiceCAPEM(context.Background())
+	if err := applyServiceCAPEMToTLSConfig(tlsCfg, serviceCAPEM); err != nil {
+		return nil, fmt.Errorf("apply OpenShift service CA to cluster-proxy TLS config: %w", err)
+	}
 
 	applyClusterProxyTLSOverrides(tlsCfg, p.operatorNamespace, p.clusterProxyURL)
 

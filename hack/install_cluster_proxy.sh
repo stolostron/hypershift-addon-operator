@@ -13,6 +13,7 @@
 set -euo pipefail
 
 KUBECTL=${KUBECTL:-kubectl}
+KUBECTL_GET="${KUBECTL}"
 HELM=${HELM:-helm}
 NAMESPACE=${CLUSTER_PROXY_NAMESPACE:-open-cluster-management-addon}
 RELEASE=${CLUSTER_PROXY_RELEASE:-cluster-proxy}
@@ -75,3 +76,45 @@ ${KUBECTL} wait --for=condition=Available=True \
 echo "cluster-proxy ready (namespace=${NAMESPACE}, cluster=${MANAGED_CLUSTER})"
 ${KUBECTL} get managedclusteraddon -n "${MANAGED_CLUSTER}" cluster-proxy
 ${KUBECTL} get svc -n "${NAMESPACE}" cluster-proxy-addon-user
+
+# HCP proxy e2e: trust the OCM user-server self-signed serving cert via the same
+# openshift-service-ca.crt path as OpenShift hubs (no InsecureSkipVerify in manager).
+seed_hcp_proxy_cluster_proxy_serving_ca() {
+  local addon_ns="${NAMESPACE}"
+  local mce_ns="${MCE_TARGET_NAMESPACE:-multicluster-engine}"
+  local deploy="cluster-proxy-addon-user"
+  local ca_key="service-ca.crt"
+
+  if ! ${KUBECTL_GET} get deploy -n "${addon_ns}" "${deploy}" >/dev/null 2>&1; then
+    echo "WARN: skip HCP proxy service-CA seed: ${deploy} not in ${addon_ns}"
+    return 0
+  fi
+
+  local secret_name
+  secret_name=$(${KUBECTL_GET} get deploy -n "${addon_ns}" "${deploy}" \
+    -o jsonpath='{range .spec.template.spec.volumes[?(@.secret)]}{.secret.secretName}{"\n"}{end}' | head -1)
+
+  if [[ -z "${secret_name}" ]]; then
+    secret_name=$(${KUBECTL_GET} get secrets -n "${addon_ns}" \
+      -o jsonpath='{range .items[?(@.data.tls\.crt)]}{.metadata.name}{"\n"}{end}' | head -1)
+  fi
+  if [[ -z "${secret_name}" ]]; then
+    echo "WARN: no TLS secret for cluster-proxy user-server; HCP proxy spoke e2e may fail TLS"
+    return 0
+  fi
+
+  local cert_pem
+  cert_pem=$(${KUBECTL_GET} get secret -n "${addon_ns}" "${secret_name}" \
+    -o jsonpath='{.data.tls\.crt}' | base64 -d)
+  if [[ -z "${cert_pem}" ]]; then
+    echo "WARN: secret ${secret_name} has no tls.crt; skip HCP proxy service-CA seed"
+    return 0
+  fi
+
+  echo "Seeding openshift-service-ca.crt in ${mce_ns} from cluster-proxy secret ${secret_name}"
+  ${KUBECTL} create namespace "${mce_ns}" --dry-run=client -o yaml | ${KUBECTL} apply -f -
+  ${KUBECTL} create configmap openshift-service-ca.crt -n "${mce_ns}" \
+    --from-literal="${ca_key}=${cert_pem}" \
+    --dry-run=client -o yaml | ${KUBECTL} apply -f -
+}
+seed_hcp_proxy_cluster_proxy_serving_ca
