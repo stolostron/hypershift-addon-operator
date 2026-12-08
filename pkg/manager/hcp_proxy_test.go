@@ -406,6 +406,8 @@ func Test_handleDiscovery_WhenVersionPath_ItShouldReturnAPIResourceList(t *testi
 	assert.Contains(t, verbs, "deletecollection")
 	second := resources[1].(map[string]interface{})
 	assert.Equal(t, hcpProxyResource+"/resources", second["name"])
+	assert.Equal(t, "", second["singularName"],
+		"resources subresource discovery entry must include an empty singularName")
 }
 
 // --- handleRoute ---
