@@ -60,6 +60,8 @@ const (
 	openShiftServiceCADataKey         = "service-ca.crt"
 	// Caps ConfigMap reads for service CA so HCP proxy startup and client build do not hang.
 	serviceCALoadTimeout = 15 * time.Second
+	// How often outbound clients re-read service-CA ConfigMaps (avoids per-request GETs).
+	serviceCARefreshTTL = 5 * time.Minute
 
 	// Mount path for the Secret created by service-ca-operator (OpenShift only).
 	hcpProxyTLSDir = "/etc/hcp-proxy/tls"
@@ -125,8 +127,10 @@ type hcpProxy struct {
 	hubClient         client.Client
 	hubDynClient      dynamic.Interface // operator-identity client for permission probe; cached at startup
 	operatorNamespace string
-	clusterProxyURL   string                  // resolved at startup; overridable in tests
+	clusterProxyURL   string // resolved at startup; overridable in tests
+	serviceCAMu       sync.RWMutex
 	serviceCAPEM      []byte                  // OpenShift service-ca root; empty on non-OCP or when RBAC/CM missing
+	serviceCALoadedAt time.Time               // when serviceCAPEM was last successfully loaded
 	profileSpec       configv1.TLSProfileSpec // cluster TLS profile applied to server + outbound clients
 	log               logr.Logger
 }
@@ -143,7 +147,7 @@ func StartHCPProxy(
 
 	clusterProxyURL := resolveClusterProxyURL(ctx, hubClient, operatorNamespace, log)
 
-	// Startup snapshot; buildHTTPClient re-reads ConfigMaps per outbound request.
+	// Startup snapshot; buildHTTPClient refreshes on TTL (serviceCARefreshTTL).
 	loadCtx, loadCancel := context.WithTimeout(ctx, serviceCALoadTimeout)
 	serviceCAPEM := loadOpenShiftServiceCAPEM(loadCtx, hubClient, operatorNamespace, log)
 	loadCancel()
@@ -162,6 +166,9 @@ func StartHCPProxy(
 		serviceCAPEM:      serviceCAPEM,
 		profileSpec:       profileSpec,
 		log:               log,
+	}
+	if len(serviceCAPEM) > 0 {
+		p.serviceCALoadedAt = time.Now()
 	}
 
 	// Apply the cluster's APIServer TLS profile (MinVersion + CipherSuites) to the server.
@@ -916,20 +923,39 @@ func loadOpenShiftServiceCAPEM(
 	return nil
 }
 
-// refreshServiceCAPEM reloads the OpenShift service CA and updates the cached PEM on success.
-// When the reload finds no bundle, the last successful PEM is kept.
+// refreshServiceCAPEM returns the cached OpenShift service CA, reloading from the
+// hub at most once per serviceCARefreshTTL. Concurrent callers share the cache under
+// serviceCAMu; a failed/empty reload keeps the last successful PEM.
 func (p *hcpProxy) refreshServiceCAPEM(ctx context.Context) []byte {
-	if p.hubClient == nil {
-		return p.serviceCAPEM
+	p.serviceCAMu.RLock()
+	if len(p.serviceCAPEM) > 0 && time.Since(p.serviceCALoadedAt) < serviceCARefreshTTL {
+		out := append([]byte(nil), p.serviceCAPEM...)
+		p.serviceCAMu.RUnlock()
+		return out
 	}
+	p.serviceCAMu.RUnlock()
+
+	if p.hubClient == nil {
+		p.serviceCAMu.RLock()
+		defer p.serviceCAMu.RUnlock()
+		return append([]byte(nil), p.serviceCAPEM...)
+	}
+
 	loadCtx, cancel := context.WithTimeout(ctx, serviceCALoadTimeout)
 	defer cancel()
 	pem := loadOpenShiftServiceCAPEM(loadCtx, p.hubClient, p.operatorNamespace, p.log)
-	if len(pem) == 0 {
-		return p.serviceCAPEM
+
+	p.serviceCAMu.Lock()
+	defer p.serviceCAMu.Unlock()
+	// Another goroutine may have refreshed while we loaded.
+	if len(p.serviceCAPEM) > 0 && time.Since(p.serviceCALoadedAt) < serviceCARefreshTTL {
+		return append([]byte(nil), p.serviceCAPEM...)
 	}
-	p.serviceCAPEM = append([]byte(nil), pem...)
-	return p.serviceCAPEM
+	if len(pem) > 0 {
+		p.serviceCAPEM = append([]byte(nil), pem...)
+		p.serviceCALoadedAt = time.Now()
+	}
+	return append([]byte(nil), p.serviceCAPEM...)
 }
 
 // applyServiceCAPEMToTLSConfig appends the OpenShift service-ca to RootCAs so HTTPS to
@@ -1010,7 +1036,7 @@ func applyClusterProxyTLSOverrides(tlsCfg *tls.Config, operatorNamespace, cluste
 // buildHTTPClient builds an *http.Client using the hub rest.Config for mTLS/auth
 // and the cluster TLS profile for MinVersion + CipherSuites. This is the canonical
 // way to build outbound HTTP clients so no TLS version is hardcoded.
-func (p *hcpProxy) buildHTTPClient(timeout time.Duration) (*http.Client, error) {
+func (p *hcpProxy) buildHTTPClient(ctx context.Context, timeout time.Duration) (*http.Client, error) {
 	// Build TLS config from rest.Config (CA cert, client cert, server name).
 	tlsCfg, err := rest.TLSConfigFor(p.hubConfig)
 	if err != nil {
@@ -1021,7 +1047,7 @@ func (p *hcpProxy) buildHTTPClient(timeout time.Duration) (*http.Client, error) 
 	tlsConfigFn, _ := tlspkg.NewTLSConfigFromProfile(p.profileSpec)
 	tlsConfigFn(tlsCfg)
 
-	serviceCAPEM := p.refreshServiceCAPEM(context.Background())
+	serviceCAPEM := p.refreshServiceCAPEM(ctx)
 	if err := applyServiceCAPEMToTLSConfig(tlsCfg, serviceCAPEM); err != nil {
 		return nil, fmt.Errorf("apply OpenShift service CA to cluster-proxy TLS config: %w", err)
 	}
@@ -1048,8 +1074,8 @@ func (p *hcpProxy) buildHTTPClient(timeout time.Duration) (*http.Client, error) 
 
 // spokeHTTPClient builds an http.Client that routes through cluster-proxy
 // with Impersonate-User/Group headers for the caller.
-func (p *hcpProxy) spokeHTTPClient(username string, groups []string) (*http.Client, error) {
-	c, err := p.buildHTTPClient(30 * time.Second)
+func (p *hcpProxy) spokeHTTPClient(ctx context.Context, username string, groups []string) (*http.Client, error) {
+	c, err := p.buildHTTPClient(ctx, 30*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("%s%w", errMsgFailedSpokeClient, err)
 	}
@@ -1109,14 +1135,13 @@ func (p *hcpProxy) handleCreate(w http.ResponseWriter, r *http.Request, ns, spok
 	)
 
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(username, groups)
+	ctx := r.Context()
+	hcpClient, err := p.spokeHTTPClient(ctx, username, groups)
 	if err != nil {
 		p.log.Error(err, "failed to build spoke client", "spoke", spokeName)
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	ctx := r.Context()
 
 	hcName := req.HostedCluster.Name
 
@@ -1209,13 +1234,13 @@ func (p *hcpProxy) handleCreate(w http.ResponseWriter, r *http.Request, ns, spok
 // handleDelete deletes the HostedCluster and all associated NodePools from the spoke.
 func (p *hcpProxy) handleDelete(w http.ResponseWriter, r *http.Request, ns, name, spokeName string) {
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(username, groups)
+	ctx := r.Context()
+	hcpClient, err := p.spokeHTTPClient(ctx, username, groups)
 	if err != nil {
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	ctx := r.Context()
 	p.deleteMatchingNodePools(ctx, hcpClient, ns, name, spokeName)
 
 	// Delete HostedCluster
@@ -1296,13 +1321,12 @@ func (p *hcpProxy) handlePatchResources(w http.ResponseWriter, r *http.Request, 
 	}
 
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(username, groups)
+	ctx := r.Context()
+	hcpClient, err := p.spokeHTTPClient(ctx, username, groups)
 	if err != nil {
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	ctx := r.Context()
 
 	// PUT HostedCluster (full replace — same as kubectl edit saves)
 	if bundle.HostedCluster != nil {
@@ -1376,13 +1400,13 @@ func (p *hcpProxy) putOnSpoke(
 // Resources created via this proxy carry the label hcp.ocm.io/created-via=hcp-from-hub.
 func (p *hcpProxy) handleGetResources(w http.ResponseWriter, r *http.Request, ns, name, spokeName string) {
 	username, groups := whoIsTheCaller(r)
-	hcpClient, err := p.spokeHTTPClient(username, groups)
+	ctx := r.Context()
+	hcpClient, err := p.spokeHTTPClient(ctx, username, groups)
 	if err != nil {
 		p.writeJSONError(w, errMsgFailedSpokeClient+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	ctx := r.Context()
 	bundle := &ResourceBundle{
 		Namespace: p.fetchNamespaceBestEffort(ctx, hcpClient, ns, spokeName),
 	}

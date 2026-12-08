@@ -1457,7 +1457,7 @@ func Test_createOrUpdateSecretOnSpoke_WhenConflict_ItShouldPut(t *testing.T) {
 	defer spokeSrv.Close()
 
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient("alice", nil)
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
 	require.NoError(t, err)
 
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pull-secret", Namespace: "clusters"}, Data: map[string][]byte{"key": []byte("val")}}
@@ -1476,7 +1476,7 @@ func Test_createOrUpdateSecretOnSpoke_WhenCreateSucceeds_ItShouldNotPut(t *testi
 	defer spokeSrv.Close()
 
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient("alice", nil)
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
 	require.NoError(t, err)
 
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pull-secret", Namespace: "clusters"}, Data: map[string][]byte{"key": []byte("val")}}
@@ -1564,7 +1564,7 @@ func Test_createOnSpoke_WhenSpokeReturns409_ItShouldReturnSpokeConflictError(t *
 	defer spokeSrv.Close()
 
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient("alice", nil)
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
 	require.NoError(t, err)
 
 	err = p.createOnSpoke(context.Background(), client, "spoke-1", "clusters", resourceHostedClusters,
@@ -1647,7 +1647,7 @@ func Test_putOnSpoke_WhenSpokeReturnsError_ItShouldReturnError(t *testing.T) {
 	defer spokeSrv.Close()
 
 	p := newTestProxyWithSpokeURL(t, spokeSrv.URL)
-	client, err := p.spokeHTTPClient("alice", nil)
+	client, err := p.spokeHTTPClient(context.Background(), "alice", nil)
 	require.NoError(t, err)
 
 	err = p.putOnSpoke(context.Background(), client, "spoke-1",
@@ -1974,7 +1974,7 @@ func Test_buildHTTPClient_WhenServiceCAPEMSet_ItShouldVerifyClusterProxyStyleSer
 	}
 	p.serviceCAPEM = serviceCAPEM
 	t.Setenv("CLUSTER_PROXY_INSECURE", "")
-	client, err := p.buildHTTPClient(5 * time.Second)
+	client, err := p.buildHTTPClient(context.Background(), 5*time.Second)
 	require.NoError(t, err, "buildHTTPClient with hub CA and service CA PEM")
 
 	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
@@ -1998,4 +1998,39 @@ func Test_loadOpenShiftServiceCAPEM_WhenNamespaceCMPresent_ItShouldReturnPEM(t *
 	p := newTestProxy(t, cm)
 	got := loadOpenShiftServiceCAPEM(context.Background(), p.hubClient, p.operatorNamespace, p.log)
 	assert.Equal(t, serviceCAPEM, got, "should load PEM from namespace-injected openshift-service-ca.crt")
+}
+
+func Test_refreshServiceCAPEM_WhenWithinTTL_ItShouldNotReload(t *testing.T) {
+	serviceCAPEM, _ := testCAAndServerCert(t, "cluster-proxy-addon-user.multicluster-engine.svc")
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      openShiftNamespaceServiceCAConfig,
+			Namespace: "multicluster-engine",
+		},
+		Data: map[string]string{openShiftServiceCADataKey: string(serviceCAPEM)},
+	}
+	p := newTestProxy(t, cm)
+	p.serviceCAPEM = []byte("stale-should-not-reload-within-ttl")
+	p.serviceCALoadedAt = time.Now()
+
+	got := p.refreshServiceCAPEM(context.Background())
+	assert.Equal(t, []byte("stale-should-not-reload-within-ttl"), got,
+		"fresh TTL cache must be returned without ConfigMap reload")
+}
+
+func Test_refreshServiceCAPEM_WhenTTLExpired_ItShouldReload(t *testing.T) {
+	serviceCAPEM, _ := testCAAndServerCert(t, "cluster-proxy-addon-user.multicluster-engine.svc")
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      openShiftNamespaceServiceCAConfig,
+			Namespace: "multicluster-engine",
+		},
+		Data: map[string]string{openShiftServiceCADataKey: string(serviceCAPEM)},
+	}
+	p := newTestProxy(t, cm)
+	p.serviceCAPEM = []byte("expired")
+	p.serviceCALoadedAt = time.Now().Add(-serviceCARefreshTTL - time.Second)
+
+	got := p.refreshServiceCAPEM(context.Background())
+	assert.Equal(t, serviceCAPEM, got, "expired TTL must reload PEM from ConfigMap")
 }
