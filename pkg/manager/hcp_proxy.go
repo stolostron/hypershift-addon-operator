@@ -457,10 +457,11 @@ func (p *hcpProxy) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 			{
 				// Alias subresource: same as GET|PUT /{name} but with an explicit /resources suffix.
 				// Both paths return/accept the full ResourceBundle (HostedCluster + NodePools).
-				"name":       hcpProxyResource + "/resources",
-				"namespaced": true,
-				"kind":       "ResourceBundle",
-				"verbs":      []string{"get", "update"},
+				"name":         hcpProxyResource + "/resources",
+				"singularName": "",
+				"namespaced":   true,
+				"kind":         "ResourceBundle",
+				"verbs":        []string{"get", "update"},
 			},
 		},
 	}
