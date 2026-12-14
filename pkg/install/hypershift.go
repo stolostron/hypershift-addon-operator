@@ -49,14 +49,14 @@ const (
 	flagNamespace             = "--namespace"
 	flagOIDCS3BucketName      = "--oidc-storage-provider-s3-bucket-name"
 	flagOIDCS3Region          = "--oidc-storage-provider-s3-region"
-	flagOIDCS3Secret          = "--oidc-storage-provider-s3-secret"
-	flagOIDCS3Credentials     = "--oidc-storage-provider-s3-credentials"
+	flagOIDCS3Name            = "--oidc-storage-provider-s3-secret"
+	flagOIDCS3File            = "--oidc-storage-provider-s3-credentials"
 	flagPullSecret            = "--pull-secret"
 	flagAdditionalTrustBundle = "--additional-trust-bundle"
-	flagAWSPrivateSecret      = "--aws-private-secret"
+	flagAWSPrivateLink        = "--aws-private-secret"
 	flagAWSPrivateRegion      = "--aws-private-region"
 	flagAzurePrivateSecret    = "--azure-private-secret"
-	flagExternalDNSSecret     = "--external-dns-secret"
+	flagExternalDNSObject     = "--external-dns-secret"
 	flagExternalDNSDomain     = "--external-dns-domain-filter"
 	flagExternalDNSProvider   = "--external-dns-provider"
 	flagExternalDNSTxtOwner   = "--external-dns-txt-owner-id"
@@ -309,7 +309,7 @@ func (c *UpgradeController) runHypershiftInstall(ctx context.Context, controller
 		awsArgs := []string{
 			flagOIDCS3BucketName, bucketName,
 			flagOIDCS3Region, bucketRegion,
-			flagOIDCS3Secret, util.HypershiftBucketSecretName,
+			flagOIDCS3Name, util.HypershiftBucketSecretName,
 		}
 		args = append(args, awsArgs...)
 
@@ -324,7 +324,7 @@ func (c *UpgradeController) runHypershiftInstall(ctx context.Context, controller
 		}
 		c.log.Info("private link region & credential arguments included")
 		awsArgs := []string{
-			flagAWSPrivateSecret, util.HypershiftPrivateLinkSecretName,
+			flagAWSPrivateLink, util.HypershiftPrivateLinkSecretName,
 			"--aws-private-region", string(spl.Data["region"]),
 			"--private-platform", "AWS",
 		}
@@ -522,14 +522,14 @@ var reservedInstallFlags = map[string]bool{
 	flagNamespace:             true,
 	flagPullSecret:            true,
 	flagAdditionalTrustBundle: true,
-	flagOIDCS3Secret:          true,
-	flagOIDCS3Credentials:     true,
+	flagOIDCS3Name:            true,
+	flagOIDCS3File:            true,
 	flagOIDCS3BucketName:      true,
 	flagOIDCS3Region:          true,
-	flagAWSPrivateSecret:      true,
+	flagAWSPrivateLink:        true,
 	flagAWSPrivateRegion:      true,
 	flagAzurePrivateSecret:    true,
-	flagExternalDNSSecret:     true,
+	flagExternalDNSObject:     true,
 	flagExternalDNSDomain:     true,
 	flagExternalDNSProvider:   true,
 	flagExternalDNSTxtOwner:   true,
@@ -1142,8 +1142,8 @@ func (c *UpgradeController) deploymentHasOIDCArgs(operatorDeployment appsv1.Depl
 		// hypershift install may render the secret arg as either
 		// --oidc-storage-provider-s3-secret (secret name) or
 		// --oidc-storage-provider-s3-credentials (file path).
-		case oidcFlagMatch(arg, flagOIDCS3Secret),
-			oidcFlagMatch(arg, flagOIDCS3Credentials):
+		case oidcFlagMatch(arg, flagOIDCS3Name),
+			oidcFlagMatch(arg, flagOIDCS3File):
 			hasSecret = true
 		}
 	}
